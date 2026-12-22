@@ -965,6 +965,9 @@ mod tests {
         let master = master_key();
         let plaintext = b"cifrado no cliente";
         let encrypted = encrypt_chunk(&account(), &master, plaintext).expect("cifragem no cliente");
+        let identifier = crate::crypto::encrypted_content_id(&encrypted).expect("CAS do cliente");
+        assert!(!storage.contains_cas(&account(), &identifier).expect("probe inicial"));
+        assert!(!storage.might_contain_cas(&account(), &identifier).expect("Bloom inicial"));
 
         let first = storage
             .put_encrypted_payload(&account(), &encrypted)
@@ -974,6 +977,8 @@ mod tests {
             .expect("CAS reutilizado");
 
         assert_eq!(first, second);
+        assert!(storage.contains_cas(&account(), &identifier).expect("probe exato"));
+        assert!(storage.might_contain_cas(&account(), &identifier).expect("Bloom positivo"));
         assert_eq!(
             storage.get(&account(), first).expect("payload bruto"),
             encrypted
@@ -1123,7 +1128,7 @@ mod tests {
         );
         assert!(
             !storage
-                .contains_chunk(&account(), &master, plaintext)
+                .contains_cas(&account(), &identifier)
                 .expect("consulta exata")
         );
     }
