@@ -60,16 +60,16 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 ## Fase 4 — Seguranca operacional e recuperacao (20%)
 
-- [x] Sistema de leases persistentes, isolados por conta, com TTL, liberacao e expiracao (5%)
-- [x] Garbage Collection conservador por segmentos selados, protegendo leases e callbacks pendentes (5%)
-- [x] Endpoint Alpha Core `POST /api/v1/armazenamento/gc/verify-orphans`, com autorizacao e lotes de ate 256 CAS (5%)
-- [x] Recuperacao apos crashes, reconstrucao do indice redb e validacao de integridade dos packfiles (5%)
+- [x] Sistema de leases persistentes, isolados por conta, com TTL, liberacao, expiracao e limpeza periodica em background (5%)
+- [x] Garbage Collection conservador, com verificacao de orfandade no Alpha Core e journal duravel de tombstones por segmento (5%)
+- [ ] Historico duravel de eventos de referencias no Alpha Core, reconstrucao completa apos perda parcial e concorrencia coberta por testes deterministas (5%)
+- [ ] Recuperacao segura de indice redb corrompido, verificacao bidirecional completa de CAS e testes de falhas/crashes em todos os pontos de commit (5%)
 
-**Estado:** concluida (20%; 80% funcional acumulado). Leases sao persistidos atomicamente em `OMEGA_DATA_DIR/leases`, associados a conta autenticada e removidos na expiracao ou liberacao. O GC sela o segmento ativo, considera somente segmentos antigos, protege CAS com leases e commits cujo callback ainda esta pendente, consulta o Alpha Core em lotes e aborta sem excluir dados se o Control Plane estiver indisponivel. Um segmento so e removido quando todos os seus registros sao confirmados como orfaos. O Alpha Core mantem referencias logicas atuais por conta/arquivo em `omega_referencias`, com tombstones para exclusoes e reconstrucao recuperavel a partir do log de commits. Na inicializacao, Omega valida limites, cabecalhos, contas, BlockIds e checksums. Se `index.redb` estiver ausente, usa o marcador duravel `index.rebuild` para reconstruir o indice a partir dos packfiles; o marcador permite repetir a reconstrucao com seguranca apos outro crash. Um indice vazio sem marcador e tratado como estado valido de GC interrompido, evitando ressuscitar segmentos ja coletados. O Bloom Filter e reconstruido depois do indice, a partir do conjunto CAS autoritativo.
+**Estado:** em andamento (10% de 20%; 70% funcional acumulado). A verificacao de integridade agora confere os mapeamentos CAS nos dois sentidos e recalcula o identificador a partir do payload cifrado. O journal de GC impede que segmentos confirmados para exclusao sejam ressuscitados quando o indice desaparece durante uma recuperacao. A abertura de um indice redb existente que esteja corrompido continua falhando de forma conservadora; ainda nao existe recuperacao automatica validada para esse caso. O Alpha Core tambem ainda precisa de um log de eventos duravel para recriar referencias e tombstones caso as colecoes de estado sejam perdidas, alem de testes concorrentes e de integracao ponta a ponta.
 
-**Evidencia de CI:**
-- Omega: execucao [51048256298](https://github.com/korczaktech/KZ-Vault/actions/runs/51048256298), Rustfmt, Clippy, 56 testes do omega-core, 26 testes do omega-server, 8 testes do omega-wasm e verificacao WebAssembly aprovados.
-- Alpha Core: execucao [51044863143](https://github.com/korczaktech/Alpha-Core/actions/runs/51044863143), Rustfmt, Clippy, 63 testes aprovados e 6 ignorados; dois testes de integracao com MongoDB descartavel executados separadamente, incluindo persistencia de referencias, tombstone, endpoint HTTP autenticado de verificacao GC, callback e idempotencia; build release aprovado.
+**Validacao de CI:**
+- Omega: execucao [51051082410](https://github.com/korczaktech/KZ-Vault/actions/runs/51051082410) aprovada para a verificacao bidirecional de CAS, journal de GC e limpeza periodica de leases. A execucao que inclui o novo teste de recuperacao apos perda do indice esta em andamento.
+- Alpha Core: execucao [51050956809](https://github.com/korczaktech/Alpha-Core/actions/runs/51050956809) aprovada, com 63 testes, 6 ignorados e integracao MongoDB existente aprovada. A concorrencia especifica entre commit e tombstone ainda nao possui teste dedicado.
 
 ## Fase 5 — Performance, redundancia e producao (20%)
 
