@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body, Bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, Path as RoutePath, Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
@@ -54,19 +54,25 @@ impl AppConfig {
         let callback_url = std::env::var("ALPHA_CORE_COMMIT_URL")
             .map_err(|_| "ALPHA_CORE_COMMIT_URL nao configurado".to_owned())?;
         if !callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1") {
-            return Err("ALPHA_CORE_COMMIT_URL deve usar HTTPS (HTTP somente para loopback)".to_owned());
+            return Err(
+                "ALPHA_CORE_COMMIT_URL deve usar HTTPS (HTTP somente para loopback)".to_owned(),
+            );
         }
         let callback_token = std::env::var("ALPHA_CORE_TOKEN")
             .map_err(|_| "ALPHA_CORE_TOKEN nao configurado".to_owned())?;
-        let callback_application = std::env::var("ALPHA_CORE_APPLICATION").unwrap_or_else(|_| "vault".to_owned());
-        let callback_version = std::env::var("ALPHA_CORE_VERSION").unwrap_or_else(|_| "1.0.0".to_owned());
+        let callback_application =
+            std::env::var("ALPHA_CORE_APPLICATION").unwrap_or_else(|_| "vault".to_owned());
+        let callback_version =
+            std::env::var("ALPHA_CORE_VERSION").unwrap_or_else(|_| "1.0.0".to_owned());
         let callback_key_id = std::env::var("ALPHA_CORE_KEY_ID")
             .map_err(|_| "ALPHA_CORE_KEY_ID nao configurado".to_owned())?;
         let signing_seed = std::env::var("ALPHA_CORE_SIGNING_SEED_BASE64")
             .map_err(|_| "ALPHA_CORE_SIGNING_SEED_BASE64 nao configurado".to_owned())?;
-        let signing_seed = BASE64.decode(signing_seed)
+        let signing_seed = BASE64
+            .decode(signing_seed)
             .map_err(|_| "ALPHA_CORE_SIGNING_SEED_BASE64 invalido".to_owned())?;
-        let callback_signing_key: [u8; 32] = signing_seed.try_into()
+        let callback_signing_key: [u8; 32] = signing_seed
+            .try_into()
             .map_err(|_| "A semente Ed25519 do Omega deve conter 32 bytes".to_owned())?;
         let public_keys_json = std::env::var("OMEGA_PUBLIC_KEYS_JSON")
             .map_err(|_| "OMEGA_PUBLIC_KEYS_JSON nao configurado".to_owned())?;
@@ -78,15 +84,19 @@ impl AppConfig {
             .map_err(|_| "OMEGA_BIND invalido".to_owned())?;
         Ok(Self {
             jwt_secret: jwt_secret.into_bytes(),
-            jwt_issuer: std::env::var("OMEGA_JWT_ISSUER").unwrap_or_else(|_| "korczaktech".to_owned()),
-            jwt_audience: std::env::var("OMEGA_JWT_AUDIENCE").unwrap_or_else(|_| "alpha-core".to_owned()),
+            jwt_issuer: std::env::var("OMEGA_JWT_ISSUER")
+                .unwrap_or_else(|_| "korczaktech".to_owned()),
+            jwt_audience: std::env::var("OMEGA_JWT_AUDIENCE")
+                .unwrap_or_else(|_| "alpha-core".to_owned()),
             callback_url,
             callback_token,
             callback_application,
             callback_version,
             callback_key_id,
             callback_signing_key,
-            data_dir: std::env::var("OMEGA_DATA_DIR").unwrap_or_else(|_| "./omega-data".to_owned()).into(),
+            data_dir: std::env::var("OMEGA_DATA_DIR")
+                .unwrap_or_else(|_| "./omega-data".to_owned())
+                .into(),
             bind,
             public_keys,
         })
@@ -189,12 +199,22 @@ impl CommitStore {
         hash.update(account.as_bytes());
         hash.update(&[0]);
         hash.update(key.as_bytes());
-        self.root.join(format!("{}.json", hex::encode(hash.finalize().as_bytes())))
+        self.root
+            .join(format!("{}.json", hex::encode(hash.finalize().as_bytes())))
     }
 
-    fn persist(&self, account: &str, key: &str, manifest: FileManifest) -> Result<(StoredCommit, bool), StoreError> {
-        let _guard = self.lock.lock().map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
-        let serialized = serde_json::to_vec(&manifest).map_err(|error| StoreError::Io(error.to_string()))?;
+    fn persist(
+        &self,
+        account: &str,
+        key: &str,
+        manifest: FileManifest,
+    ) -> Result<(StoredCommit, bool), StoreError> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
+        let serialized =
+            serde_json::to_vec(&manifest).map_err(|error| StoreError::Io(error.to_string()))?;
         let manifest_hash = blake3::hash(&serialized).to_hex().to_string();
         let path = self.path_for(account, key);
         if path.exists() {
@@ -232,7 +252,10 @@ impl CommitStore {
         let mut pending = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|error| StoreError::Io(error.to_string()))? {
             let entry = entry.map_err(|error| StoreError::Io(error.to_string()))?;
-            if !entry.file_type().map_err(|error| StoreError::Io(error.to_string()))?.is_file()
+            if !entry
+                .file_type()
+                .map_err(|error| StoreError::Io(error.to_string()))?
+                .is_file()
                 || entry.path().extension().and_then(|value| value.to_str()) != Some("json")
             {
                 continue;
@@ -246,7 +269,10 @@ impl CommitStore {
     }
 
     fn mark_delivered(&self, commit: &StoredCommit) -> Result<(), StoreError> {
-        let _guard = self.lock.lock().map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
         let path = self.path_for(&commit.account, &commit.idempotency_key);
         let mut current: StoredCommit = read_json(&path)?;
         current.callback_delivered = true;
@@ -269,11 +295,14 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreEr
     let bytes = serde_json::to_vec(value).map_err(|error| StoreError::Io(error.to_string()))?;
     let temporary = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
     let mut file = File::create(&temporary).map_err(|error| StoreError::Io(error.to_string()))?;
-    file.write_all(&bytes).map_err(|error| StoreError::Io(error.to_string()))?;
-    file.sync_all().map_err(|error| StoreError::Io(error.to_string()))?;
+    file.write_all(&bytes)
+        .map_err(|error| StoreError::Io(error.to_string()))?;
+    file.sync_all()
+        .map_err(|error| StoreError::Io(error.to_string()))?;
     fs::rename(&temporary, path).map_err(|error| StoreError::Io(error.to_string()))?;
     if let Some(parent) = path.parent() {
-        File::open(parent).and_then(|directory| directory.sync_all())
+        File::open(parent)
+            .and_then(|directory| directory.sync_all())
             .map_err(|error| StoreError::Io(error.to_string()))?;
     }
     Ok(())
@@ -286,111 +315,272 @@ struct ErrorBody {
 }
 
 fn error_response(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
-    (status, Json(ErrorBody { codigo: code, mensagem: message.into() })).into_response()
+    (
+        status,
+        Json(ErrorBody {
+            codigo: code,
+            mensagem: message.into(),
+        }),
+    )
+        .into_response()
 }
 
-async fn authenticate(State(state): State<AppState>, request: Request<Body>, next: Next) -> Response {
+async fn authenticate(
+    State(state): State<AppState>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
     let (mut parts, body) = request.into_parts();
     let body = match to_bytes(body, 64 * 1024 * 1024 + 49).await {
         Ok(body) => body,
-        Err(_) => return error_response(StatusCode::PAYLOAD_TOO_LARGE, "corpo_muito_grande", "Payload excede o limite permitido"),
+        Err(_) => {
+            return error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "corpo_muito_grande",
+                "Payload excede o limite permitido",
+            );
+        }
     };
-    let header = |name: &str| parts.headers.get(name).and_then(|value| value.to_str().ok()).map(str::to_owned);
-    let Some(token) = header("authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned)) else {
-        return error_response(StatusCode::UNAUTHORIZED, "token_ausente", "Bearer token obrigatorio");
+    let header = |name: &str| {
+        parts
+            .headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let Some(token) =
+        header("authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
+    else {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "token_ausente",
+            "Bearer token obrigatorio",
+        );
     };
     let mut validation = Validation::new(Algorithm::HS256);
     validation.set_issuer(&[state.config.jwt_issuer.as_str()]);
     validation.set_audience(&[state.config.jwt_audience.as_str()]);
     validation.leeway = 0;
-    let decoded = decode::<Claims>(&token, &DecodingKey::from_secret(&state.config.jwt_secret), &validation);
+    let decoded = decode::<Claims>(
+        &token,
+        &DecodingKey::from_secret(&state.config.jwt_secret),
+        &validation,
+    );
     let Ok(decoded) = decoded else {
-        return error_response(StatusCode::UNAUTHORIZED, "token_invalido", "Token Alpha Core invalido ou expirado");
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "token_invalido",
+            "Token Alpha Core invalido ou expirado",
+        );
     };
     let claims = decoded.claims;
     let Some(application) = header("x-aplicativo") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-aplicativo obrigatorio");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-aplicativo obrigatorio",
+        );
     };
     let Some(version) = header("x-versao-aplicativo") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-versao-aplicativo obrigatorio");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-versao-aplicativo obrigatorio",
+        );
     };
     let Some(key_id) = header("x-chave-id") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-chave-id obrigatorio");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-chave-id obrigatorio",
+        );
     };
     let Some(date_text) = header("x-data-assinatura") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-data-assinatura obrigatorio");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-data-assinatura obrigatorio",
+        );
     };
     let Some(nonce) = header("x-nonce") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-nonce obrigatorio");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-nonce obrigatorio",
+        );
     };
     let Some(signature_text) = header("x-assinatura") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-assinatura obrigatoria");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-assinatura obrigatoria",
+        );
     };
     let signature_version = header("x-versao-assinatura").unwrap_or_else(|| "0".to_owned());
     let date = match date_text.parse::<i64>() {
         Ok(value) => value,
-        Err(_) => return error_response(StatusCode::BAD_REQUEST, "data_assinatura_invalida", "Data de assinatura invalida"),
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "data_assinatura_invalida",
+                "Data de assinatura invalida",
+            );
+        }
     };
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |value| value.as_secs() as i64);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |value| value.as_secs() as i64);
     if date.abs_diff(now) > 300 {
-        return error_response(StatusCode::UNAUTHORIZED, "assinatura_fora_da_validade", "Assinatura fora da janela de cinco minutos");
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "assinatura_fora_da_validade",
+            "Assinatura fora da janela de cinco minutos",
+        );
     }
-    if !(16..=128).contains(&nonce.len()) || !nonce.bytes().all(|value| value.is_ascii_alphanumeric() || value == b'-' || value == b'_') {
-        return error_response(StatusCode::BAD_REQUEST, "nonce_invalido", "Nonce deve conter 16 a 128 caracteres ASCII");
+    if !(16..=128).contains(&nonce.len())
+        || !nonce
+            .bytes()
+            .all(|value| value.is_ascii_alphanumeric() || value == b'-' || value == b'_')
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "nonce_invalido",
+            "Nonce deve conter 16 a 128 caracteres ASCII",
+        );
     }
     if signature_version != "1" {
-        return error_response(StatusCode::UPGRADE_REQUIRED, "versao_assinatura_incompativel", "Somente assinatura Alpha Core versao 1 e aceita");
+        return error_response(
+            StatusCode::UPGRADE_REQUIRED,
+            "versao_assinatura_incompativel",
+            "Somente assinatura Alpha Core versao 1 e aceita",
+        );
     }
     if claims.subject.trim().is_empty()
         || claims.application != application
         || claims.key_id != key_id
         || claims.permissions.is_empty()
-        || !claims.permissions.iter().any(|permission| matches!(permission.as_str(), "omega:acessar" | "vault:acessar" | "gateway:acessar" | "admin:*"))
+        || !claims.permissions.iter().any(|permission| {
+            matches!(
+                permission.as_str(),
+                "omega:acessar" | "vault:acessar" | "gateway:acessar" | "admin:*"
+            )
+        })
     {
-        return error_response(StatusCode::FORBIDDEN, "permissao_insuficiente", "Identidade, chave ou permissao nao autorizada para Omega");
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "permissao_insuficiente",
+            "Identidade, chave ou permissao nao autorizada para Omega",
+        );
     }
-    let Some(encoded_key) = state.config.public_keys.get(&application).and_then(|keys| keys.get(&key_id)) else {
-        return error_response(StatusCode::FORBIDDEN, "chave_nao_cadastrada", "Chave publica nao cadastrada no Omega");
+    let Some(encoded_key) = state
+        .config
+        .public_keys
+        .get(&application)
+        .and_then(|keys| keys.get(&key_id))
+    else {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "chave_nao_cadastrada",
+            "Chave publica nao cadastrada no Omega",
+        );
     };
     let public_key_bytes = match BASE64.decode(encoded_key) {
         Ok(bytes) if bytes.len() == 32 => bytes,
-        _ => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "chave_publica_invalida", "Configuracao de chave publica invalida"),
+        _ => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "chave_publica_invalida",
+                "Configuracao de chave publica invalida",
+            );
+        }
     };
     let mut public_key = [0_u8; 32];
     public_key.copy_from_slice(&public_key_bytes);
     let verifying_key = match VerifyingKey::from_bytes(&public_key) {
         Ok(key) => key,
-        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "chave_publica_invalida", "Chave Ed25519 invalida"),
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "chave_publica_invalida",
+                "Chave Ed25519 invalida",
+            );
+        }
     };
     let signature_bytes = match BASE64.decode(signature_text) {
         Ok(bytes) => bytes,
-        Err(_) => return error_response(StatusCode::UNAUTHORIZED, "assinatura_invalida", "Assinatura em Base64 invalida"),
+        Err(_) => {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "assinatura_invalida",
+                "Assinatura em Base64 invalida",
+            );
+        }
     };
     let signature = match Signature::from_slice(&signature_bytes) {
         Ok(signature) => signature,
-        Err(_) => return error_response(StatusCode::UNAUTHORIZED, "assinatura_invalida", "Assinatura Ed25519 invalida"),
+        Err(_) => {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "assinatura_invalida",
+                "Assinatura Ed25519 invalida",
+            );
+        }
     };
-    let path = parts.uri.path_and_query().map(|value| value.as_str()).unwrap_or(parts.uri.path());
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|value| value.as_str())
+        .unwrap_or(parts.uri.path());
     let body_hash = hex::encode(Sha256::digest(&body));
     let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
     let canonical = format!(
         "ALPHA-CORE-REQUEST-V1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-        parts.method.as_str(), path, application, version, key_id, date_text, nonce, token_hash, body_hash
+        parts.method.as_str(),
+        path,
+        application,
+        version,
+        key_id,
+        date_text,
+        nonce,
+        token_hash,
+        body_hash
     );
-    if verifying_key.verify_strict(canonical.as_bytes(), &signature).is_err() {
-        return error_response(StatusCode::UNAUTHORIZED, "assinatura_invalida", "Assinatura digital da requisicao recusada");
+    if verifying_key
+        .verify_strict(canonical.as_bytes(), &signature)
+        .is_err()
+    {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "assinatura_invalida",
+            "Assinatura digital da requisicao recusada",
+        );
     }
     let nonce_key = format!("{application}:{key_id}:{nonce}");
     let mut nonces = match state.nonces.lock() {
         Ok(nonces) => nonces,
-        Err(_) => return error_response(StatusCode::SERVICE_UNAVAILABLE, "nonce_indisponivel", "Controle de repeticao indisponivel"),
+        Err(_) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "nonce_indisponivel",
+                "Controle de repeticao indisponivel",
+            );
+        }
     };
     nonces.retain(|_, expiration| *expiration > now as u64);
-    if nonces.insert(nonce_key, now.saturating_add(600) as u64).is_some() {
-        return error_response(StatusCode::CONFLICT, "requisicao_repetida", "Nonce ja utilizado");
+    if nonces
+        .insert(nonce_key, now.saturating_add(600) as u64)
+        .is_some()
+    {
+        return error_response(
+            StatusCode::CONFLICT,
+            "requisicao_repetida",
+            "Nonce ja utilizado",
+        );
     }
     drop(nonces);
-    parts.extensions.insert(AuthenticatedAccount { account: claims.subject });
+    parts.extensions.insert(AuthenticatedAccount {
+        account: claims.subject,
+    });
     next.run(Request::from_parts(parts, Body::from(body))).await
 }
 
@@ -416,7 +606,11 @@ async fn probe(
     Json(request): Json<ProbeRequest>,
 ) -> Response {
     if request.chunks.is_empty() || request.chunks.len() > 512 {
-        return error_response(StatusCode::BAD_REQUEST, "lote_invalido", "Informe entre 1 e 512 identificadores CAS");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "lote_invalido",
+            "Informe entre 1 e 512 identificadores CAS",
+        );
     }
     let account = match AccountId::new(identity.account) {
         Ok(account) => account,
@@ -426,7 +620,13 @@ async fn probe(
     for value in request.chunks {
         let bytes = match hex::decode(&value) {
             Ok(bytes) if bytes.len() == 32 => bytes,
-            _ => return error_response(StatusCode::BAD_REQUEST, "cas_invalido", "Cada CAS deve conter 64 caracteres hexadecimais"),
+            _ => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "cas_invalido",
+                    "Cada CAS deve conter 64 caracteres hexadecimais",
+                );
+            }
         };
         let mut cas = [0_u8; 32];
         cas.copy_from_slice(&bytes);
@@ -438,7 +638,10 @@ async fn probe(
             },
             Err(error) => return storage_error(error),
         };
-        results.push(ProbeItem { cas_id: value.to_ascii_lowercase(), exists });
+        results.push(ProbeItem {
+            cas_id: value.to_ascii_lowercase(),
+            exists,
+        });
     }
     Json(ProbeResponse { chunks: results }).into_response()
 }
@@ -451,27 +654,47 @@ async fn upload_chunk(
 ) -> Response {
     let cas_bytes = match hex::decode(&cas_text) {
         Ok(bytes) if bytes.len() == 32 => bytes,
-        _ => return error_response(StatusCode::BAD_REQUEST, "cas_invalido", "CAS deve conter 64 caracteres hexadecimais"),
+        _ => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "cas_invalido",
+                "CAS deve conter 64 caracteres hexadecimais",
+            );
+        }
     };
     let mut expected = [0_u8; 32];
     expected.copy_from_slice(&cas_bytes);
     let actual = match encrypted_content_id(&body) {
         Ok(value) => value,
-        Err(error) => return error_response(StatusCode::BAD_REQUEST, "payload_invalido", error.to_string()),
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "payload_invalido",
+                error.to_string(),
+            );
+        }
     };
     if actual != expected {
-        return error_response(StatusCode::BAD_REQUEST, "cas_divergente", "CAS da rota nao corresponde ao payload cifrado");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cas_divergente",
+            "CAS da rota nao corresponde ao payload cifrado",
+        );
     }
     let account = match AccountId::new(identity.account) {
         Ok(account) => account,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error),
     };
     match state.storage.put_encrypted_payload(&account, &body) {
-        Ok(block_id) => (StatusCode::CREATED, Json(serde_json::json!({
-            "block_id": block_id.to_string(),
-            "cas_id": cas_text.to_ascii_lowercase(),
-            "persistido": true
-        }))).into_response(),
+        Ok(block_id) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "block_id": block_id.to_string(),
+                "cas_id": cas_text.to_ascii_lowercase(),
+                "persistido": true
+            })),
+        )
+            .into_response(),
         Err(error) => storage_error(error),
     }
 }
@@ -483,7 +706,13 @@ async fn download_chunk(
 ) -> Response {
     let bytes = match hex::decode(&cas_text) {
         Ok(bytes) if bytes.len() == 32 => bytes,
-        _ => return error_response(StatusCode::BAD_REQUEST, "cas_invalido", "CAS deve conter 64 caracteres hexadecimais"),
+        _ => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "cas_invalido",
+                "CAS deve conter 64 caracteres hexadecimais",
+            );
+        }
     };
     let mut cas = [0_u8; 32];
     cas.copy_from_slice(&bytes);
@@ -494,11 +723,24 @@ async fn download_chunk(
     match state.storage.get_by_cas(&account, &cas) {
         Ok(payload) => {
             let mut response = (StatusCode::OK, payload).into_response();
-            response.headers_mut().insert("content-type", "application/octet-stream".parse().expect("header valido"));
-            response.headers_mut().insert("etag", format!("\"{}\" ", cas_text.to_ascii_lowercase()).trim().parse().expect("ETag valido"));
+            response.headers_mut().insert(
+                "content-type",
+                "application/octet-stream".parse().expect("header valido"),
+            );
+            response.headers_mut().insert(
+                "etag",
+                format!("\"{}\" ", cas_text.to_ascii_lowercase())
+                    .trim()
+                    .parse()
+                    .expect("ETag valido"),
+            );
             response
         }
-        Err(StorageError::NotFound) => error_response(StatusCode::NOT_FOUND, "chunk_nao_encontrado", "Chunk nao encontrado"),
+        Err(StorageError::NotFound) => error_response(
+            StatusCode::NOT_FOUND,
+            "chunk_nao_encontrado",
+            "Chunk nao encontrado",
+        ),
         Err(error) => storage_error(error),
     }
 }
@@ -523,11 +765,27 @@ async fn commit_manifest(
     headers: HeaderMap,
     Json(request): Json<CommitRequest>,
 ) -> Response {
-    let Some(key) = headers.get("idempotency-key").and_then(|value| value.to_str().ok()) else {
-        return error_response(StatusCode::BAD_REQUEST, "idempotency_key_ausente", "Header Idempotency-Key obrigatorio");
+    let Some(key) = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+    else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "idempotency_key_ausente",
+            "Header Idempotency-Key obrigatorio",
+        );
     };
-    if key.len() < 16 || key.len() > 128 || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')) {
-        return error_response(StatusCode::BAD_REQUEST, "idempotency_key_invalida", "Idempotency-Key deve ter 16 a 128 caracteres ASCII seguros");
+    if key.len() < 16
+        || key.len() > 128
+        || !key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "idempotency_key_invalida",
+            "Idempotency-Key deve ter 16 a 128 caracteres ASCII seguros",
+        );
     }
     if let Err(message) = validate_manifest(&request.manifest) {
         return error_response(StatusCode::BAD_REQUEST, "manifesto_invalido", message);
@@ -548,16 +806,35 @@ async fn commit_manifest(
         }
     }
     if !missing.is_empty() {
-        return (StatusCode::CONFLICT, Json(serde_json::json!({
-            "codigo": "missing_chunks",
-            "mensagem": "O manifesto referencia chunks ausentes no indice autoritativo",
-            "chunks": missing
-        }))).into_response();
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "codigo": "missing_chunks",
+                "mensagem": "O manifesto referencia chunks ausentes no indice autoritativo",
+                "chunks": missing
+            })),
+        )
+            .into_response();
     }
-    let (commit, created) = match state.commits.persist(&identity.account, key, request.manifest) {
+    let (commit, created) = match state
+        .commits
+        .persist(&identity.account, key, request.manifest)
+    {
         Ok(result) => result,
-        Err(StoreError::Conflict) => return error_response(StatusCode::CONFLICT, "idempotency_conflict", "A chave ja foi usada com outro manifesto"),
-        Err(StoreError::Io(error)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "commit_persistencia_falhou", error),
+        Err(StoreError::Conflict) => {
+            return error_response(
+                StatusCode::CONFLICT,
+                "idempotency_conflict",
+                "A chave ja foi usada com outro manifesto",
+            );
+        }
+        Err(StoreError::Io(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "commit_persistencia_falhou",
+                error,
+            );
+        }
     };
     schedule_delivery(state.clone(), commit.clone());
     let response = CommitResponse {
@@ -567,7 +844,15 @@ async fn commit_manifest(
         callback_pendente: !commit.callback_delivered,
         repetido: !created,
     };
-    (if created { StatusCode::CREATED } else { StatusCode::OK }, Json(response)).into_response()
+    (
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(response),
+    )
+        .into_response()
 }
 
 async fn notify_commit(
@@ -577,12 +862,34 @@ async fn notify_commit(
 ) -> Response {
     let commit = match state.commits.get(&identity.account, &key) {
         Ok(Some(commit)) => commit,
-        Ok(None) => return error_response(StatusCode::NOT_FOUND, "commit_nao_encontrado", "Commit nao encontrado para esta conta"),
-        Err(StoreError::Io(error)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "commit_leitura_falhou", error),
-        Err(StoreError::Conflict) => return error_response(StatusCode::CONFLICT, "commit_invalido", "Registro de commit inconsistente"),
+        Ok(None) => {
+            return error_response(
+                StatusCode::NOT_FOUND,
+                "commit_nao_encontrado",
+                "Commit nao encontrado para esta conta",
+            );
+        }
+        Err(StoreError::Io(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "commit_leitura_falhou",
+                error,
+            );
+        }
+        Err(StoreError::Conflict) => {
+            return error_response(
+                StatusCode::CONFLICT,
+                "commit_invalido",
+                "Registro de commit inconsistente",
+            );
+        }
     };
     schedule_delivery(state, commit);
-    (StatusCode::ACCEPTED, Json(serde_json::json!({"estado":"notificacao_agendada"}))).into_response()
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({"estado":"notificacao_agendada"})),
+    )
+        .into_response()
 }
 
 fn validate_manifest(manifest: &FileManifest) -> Result<(), String> {
@@ -601,12 +908,15 @@ fn validate_manifest(manifest: &FileManifest) -> Result<(), String> {
     let mut expected_offset = 0_u64;
     for chunk in &manifest.chunks {
         if chunk.length == 0 || chunk.offset != expected_offset {
-            return Err("chunks devem ser contiguos, ordenados e possuir comprimento positivo".to_owned());
+            return Err(
+                "chunks devem ser contiguos, ordenados e possuir comprimento positivo".to_owned(),
+            );
         }
         if hex::decode(&chunk.cas_id).map_or(true, |bytes| bytes.len() != 32) {
             return Err("cas_id deve conter 64 caracteres hexadecimais".to_owned());
         }
-        expected_offset = expected_offset.checked_add(chunk.length)
+        expected_offset = expected_offset
+            .checked_add(chunk.length)
             .ok_or_else(|| "soma dos comprimentos excede o limite".to_owned())?;
     }
     if expected_offset != manifest.size {
@@ -620,9 +930,19 @@ fn validate_manifest(manifest: &FileManifest) -> Result<(), String> {
 
 fn storage_error(error: StorageError) -> Response {
     match error {
-        StorageError::NotFound => error_response(StatusCode::NOT_FOUND, "chunk_nao_encontrado", "Chunk nao encontrado"),
-        StorageError::InvalidConfiguration(message) => error_response(StatusCode::BAD_REQUEST, "payload_invalido", message),
-        other => error_response(StatusCode::INTERNAL_SERVER_ERROR, "armazenamento_indisponivel", other.to_string()),
+        StorageError::NotFound => error_response(
+            StatusCode::NOT_FOUND,
+            "chunk_nao_encontrado",
+            "Chunk nao encontrado",
+        ),
+        StorageError::InvalidConfiguration(message) => {
+            error_response(StatusCode::BAD_REQUEST, "payload_invalido", message)
+        }
+        other => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "armazenamento_indisponivel",
+            other.to_string(),
+        ),
     }
 }
 
@@ -694,9 +1014,13 @@ async fn deliver_commit(state: AppState, commit: StoredCommit) {
         );
         let signing_key = SigningKey::from_bytes(&state.config.callback_signing_key);
         let signature = BASE64.encode(signing_key.sign(canonical.as_bytes()).to_bytes());
-        let response = state.http
+        let response = state
+            .http
             .post(&state.config.callback_url)
-            .header(AUTHORIZATION, format!("Bearer {}", state.config.callback_token))
+            .header(
+                AUTHORIZATION,
+                format!("Bearer {}", state.config.callback_token),
+            )
             .header("x-aplicativo", &state.config.callback_application)
             .header("x-versao-aplicativo", &state.config.callback_version)
             .header("x-chave-id", &state.config.callback_key_id)
@@ -716,7 +1040,10 @@ async fn deliver_commit(state: AppState, commit: StoredCommit) {
                 return;
             }
             Ok(response) => {
-                eprintln!("Omega: callback ainda nao confirmado: {}", response.status());
+                eprintln!(
+                    "Omega: callback ainda nao confirmado: {}",
+                    response.status()
+                );
             }
             Err(error) => {
                 eprintln!("Omega: falha de callback: {error}");
@@ -744,13 +1071,19 @@ async fn retry_pending_callbacks(state: AppState) {
 fn build_router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/api/v1/chunks/probe", post(probe))
-        .route("/api/v1/chunks/{cas_id}", put(upload_chunk).get(download_chunk))
+        .route(
+            "/api/v1/chunks/{cas_id}",
+            put(upload_chunk).get(download_chunk),
+        )
         .route("/api/v1/manifests/commit", post(commit_manifest))
         .route("/api/v1/commits/{key}/notify", post(notify_commit))
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .with_state(state.clone());
     Router::new()
-        .route("/health", get(|| async { Json(serde_json::json!({"service":"omega","status":"ok"})) }))
+        .route(
+            "/health",
+            get(|| async { Json(serde_json::json!({"service":"omega","status":"ok"})) }),
+        )
         .merge(protected)
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024 + 49))
         .with_state(state)
@@ -799,7 +1132,11 @@ mod tests {
                 "vault".to_owned(),
                 HashMap::from([(
                     "vault-test-key".to_owned(),
-                    BASE64.encode(SigningKey::from_bytes(&[8_u8; 32]).verifying_key().to_bytes()),
+                    BASE64.encode(
+                        SigningKey::from_bytes(&[8_u8; 32])
+                            .verifying_key()
+                            .to_bytes(),
+                    ),
                 )]),
             )]),
         };
@@ -807,7 +1144,10 @@ mod tests {
     }
 
     fn token() -> String {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let claims = serde_json::json!({
             "sub":"conta-teste",
             "app":"vault",
@@ -817,7 +1157,12 @@ mod tests {
             "iss":"korczaktech",
             "aud":"alpha-core"
         });
-        encode(&Header::new(Algorithm::HS256), &claims, &EncodingKey::from_secret(b"segredo-de-teste-com-mais-de-32-bytes")).unwrap()
+        encode(
+            &Header::new(Algorithm::HS256),
+            &claims,
+            &EncodingKey::from_secret(b"segredo-de-teste-com-mais-de-32-bytes"),
+        )
+        .unwrap()
     }
 
     fn request(method: &str, uri: &str, body: Vec<u8>) -> Request<Body> {
@@ -829,7 +1174,11 @@ mod tests {
         let application = "vault";
         let version = "1.0.0";
         let key_id = "vault-test-key";
-        let date = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs().to_string();
+        let date = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            .to_string();
         let nonce = Uuid::new_v4().to_string();
         let body_hash = hex::encode(Sha256::digest(&body));
         let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
@@ -859,8 +1208,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = test_state(directory.path());
         let response = build_router(state)
-            .oneshot(Request::builder().uri("/api/v1/chunks/probe").method("POST").body(Body::from(r#"{"chunks":["00"]}"#)).unwrap())
-            .await.unwrap();
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/chunks/probe")
+                    .method("POST")
+                    .body(Body::from(r#"{"chunks":["00"]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
@@ -869,28 +1225,64 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = test_state(directory.path());
         let key = AccountMasterKey::from_slice(&[7_u8; 32]).unwrap();
-        let encrypted = encrypt_chunk(&AccountId::new("conta-teste").unwrap(), &key, b"conteudo do arquivo").unwrap();
+        let encrypted = encrypt_chunk(
+            &AccountId::new("conta-teste").unwrap(),
+            &key,
+            b"conteudo do arquivo",
+        )
+        .unwrap();
         let cas = hex::encode(encrypted_content_id(&encrypted).unwrap());
         let upload = build_router(state.clone())
-            .oneshot(signed_request("PUT", &format!("/api/v1/chunks/{cas}"), encrypted.clone(), "application/octet-stream"))
-            .await.unwrap();
+            .oneshot(signed_request(
+                "PUT",
+                &format!("/api/v1/chunks/{cas}"),
+                encrypted.clone(),
+                "application/octet-stream",
+            ))
+            .await
+            .unwrap();
         assert_eq!(upload.status(), StatusCode::CREATED);
 
-        let probe = build_router(state.clone()).oneshot(request("POST", "/api/v1/chunks/probe", serde_json::to_vec(&serde_json::json!({"chunks":[cas]})).unwrap())).await.unwrap();
+        let probe = build_router(state.clone())
+            .oneshot(request(
+                "POST",
+                "/api/v1/chunks/probe",
+                serde_json::to_vec(&serde_json::json!({"chunks":[cas]})).unwrap(),
+            ))
+            .await
+            .unwrap();
         assert_eq!(probe.status(), StatusCode::OK);
         let body = to_bytes(probe.into_body(), 1024 * 1024).await.unwrap();
-        assert!(String::from_utf8(body.to_vec()).unwrap().contains("\"exists\":true"));
+        assert!(
+            String::from_utf8(body.to_vec())
+                .unwrap()
+                .contains("\"exists\":true")
+        );
 
         let manifest = serde_json::json!({"manifest":{
             "file_id":"arquivo-1","file_name":"teste.bin","content_type":"application/octet-stream","size":19,
             "chunks":[{"cas_id":cas,"offset":0,"length":19}]
         }});
-        let mut first = request("POST", "/api/v1/manifests/commit", serde_json::to_vec(&manifest).unwrap());
-        first.headers_mut().insert("idempotency-key", "chave-idempotencia-0001".parse().unwrap());
+        let mut first = request(
+            "POST",
+            "/api/v1/manifests/commit",
+            serde_json::to_vec(&manifest).unwrap(),
+        );
+        first.headers_mut().insert(
+            "idempotency-key",
+            "chave-idempotencia-0001".parse().unwrap(),
+        );
         let first_response = build_router(state.clone()).oneshot(first).await.unwrap();
         assert_eq!(first_response.status(), StatusCode::CREATED);
-        let mut second = request("POST", "/api/v1/manifests/commit", serde_json::to_vec(&manifest).unwrap());
-        second.headers_mut().insert("idempotency-key", "chave-idempotencia-0001".parse().unwrap());
+        let mut second = request(
+            "POST",
+            "/api/v1/manifests/commit",
+            serde_json::to_vec(&manifest).unwrap(),
+        );
+        second.headers_mut().insert(
+            "idempotency-key",
+            "chave-idempotencia-0001".parse().unwrap(),
+        );
         let second_response = build_router(state).oneshot(second).await.unwrap();
         assert_eq!(second_response.status(), StatusCode::OK);
     }
@@ -903,12 +1295,23 @@ mod tests {
             "file_id":"arquivo-2","file_name":"teste.bin","content_type":"application/octet-stream","size":4,
             "chunks":[{"cas_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","offset":0,"length":4}]
         }});
-        let mut request = request("POST", "/api/v1/manifests/commit", serde_json::to_vec(&manifest).unwrap());
-        request.headers_mut().insert("idempotency-key", "chave-idempotencia-0002".parse().unwrap());
+        let mut request = request(
+            "POST",
+            "/api/v1/manifests/commit",
+            serde_json::to_vec(&manifest).unwrap(),
+        );
+        request.headers_mut().insert(
+            "idempotency-key",
+            "chave-idempotencia-0002".parse().unwrap(),
+        );
         let response = build_router(state).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-        assert!(String::from_utf8(body.to_vec()).unwrap().contains("missing_chunks"));
+        assert!(
+            String::from_utf8(body.to_vec())
+                .unwrap()
+                .contains("missing_chunks")
+        );
     }
 
     #[tokio::test]
@@ -922,10 +1325,18 @@ mod tests {
             size: 0,
             chunks: Vec::new(),
         };
-        state.commits.persist("conta-teste", "chave-idempotencia-0003", manifest.clone()).unwrap();
+        state
+            .commits
+            .persist("conta-teste", "chave-idempotencia-0003", manifest.clone())
+            .unwrap();
         let mut altered = manifest;
         altered.file_id = "arquivo-b".to_owned();
-        assert!(matches!(state.commits.persist("conta-teste", "chave-idempotencia-0003", altered), Err(StoreError::Conflict)));
+        assert!(matches!(
+            state
+                .commits
+                .persist("conta-teste", "chave-idempotencia-0003", altered),
+            Err(StoreError::Conflict)
+        ));
     }
 
     #[test]

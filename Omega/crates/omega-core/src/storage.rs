@@ -352,7 +352,9 @@ impl Storage {
         account: &AccountId,
         identifier: &[u8; 32],
     ) -> Result<Vec<u8>, StorageError> {
-        let block_id = self.find_cas_block(account, identifier)?.ok_or(StorageError::NotFound)?;
+        let block_id = self
+            .find_cas_block(account, identifier)?
+            .ok_or(StorageError::NotFound)?;
         self.get(account, block_id)
     }
 
