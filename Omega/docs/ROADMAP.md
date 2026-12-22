@@ -45,10 +45,12 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 ## Fase 3 — Protocolo e integracao (20%)
 
-- [ ] API de envio e consulta de chunks (5%)
-- [ ] Manifestos, validacao e 409 MissingChunks (5%)
-- [ ] Commit idempotente (5%)
-- [ ] Callback Alpha Core, retry exponencial, idempotency key e notificacao do cliente (5%)
+- [x] API de envio e consulta de chunks (5%)
+- [x] Manifestos, validacao e 409 MissingChunks (5%)
+- [x] Commit idempotente (5%)
+- [x] Callback Alpha Core, retry exponencial, idempotency key e notificacao do cliente (5%)
+
+**Estado:** implementacao funcional no Omega e endpoint receptor no Alpha Core. A validacao final depende dos workflows verdes nos dois repositorios e da configuracao da identidade de servico do Omega no Alpha Core antes do teste operacional ponta a ponta.
 
 ## Fase 4 — Seguranca operacional e recuperacao (20%)
 
