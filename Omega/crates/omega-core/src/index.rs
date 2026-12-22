@@ -221,13 +221,18 @@ impl PersistentIndex {
     }
 
     pub(crate) fn cas_entries(&self) -> Result<Vec<(Vec<u8>, [u8; 16])>, StorageError> {
-        let transaction = self.database.begin_read()
+        let transaction = self
+            .database
+            .begin_read()
             .map_err(|error| StorageError::Index(error.to_string()))?;
         let table = transaction
             .open_table(CAS)
             .map_err(|error| StorageError::Index(error.to_string()))?;
         let mut entries = Vec::new();
-        for item in table.iter().map_err(|error| StorageError::Index(error.to_string()))? {
+        for item in table
+            .iter()
+            .map_err(|error| StorageError::Index(error.to_string()))?
+        {
             let (key, value) = item.map_err(|error| StorageError::Index(error.to_string()))?;
             let block_id = value
                 .value()
@@ -324,7 +329,10 @@ impl PersistentIndex {
                     .map_err(|error| StorageError::Index(error.to_string()))?;
             }
             let mut fingerprint = [0_u8; 32];
-            for item in cas.iter().map_err(|error| StorageError::Index(error.to_string()))? {
+            for item in cas
+                .iter()
+                .map_err(|error| StorageError::Index(error.to_string()))?
+            {
                 let (key, _) = item.map_err(|error| StorageError::Index(error.to_string()))?;
                 let digest = blake3::hash(key.value());
                 for (target, source) in fingerprint.iter_mut().zip(digest.as_bytes()) {
