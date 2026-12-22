@@ -1,0 +1,1710 @@
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+#[cfg(test)]
+use std::io::Cursor;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock};
+
+use crate::bloom::BloomFilter;
+#[cfg(test)]
+use crate::chunking::{ChunkingConfig, stream_content};
+#[cfg(test)]
+use crate::crypto::{AccountMasterKey, content_id, decrypt_chunk, encrypt_chunk};
+use crate::crypto::{CryptoError, encrypted_content_id};
+use crate::index::{IndexEntry, PersistentIndex};
+use crate::packfile::{RECORD_HEADER_SIZE, RECORD_MAGIC, RECORD_VERSION, SegmentManager};
+use crate::{AccountId, BlockId};
+
+/// Configuracao dos limites fisicos do armazenamento.
+#[derive(Clone, Debug)]
+pub struct StorageConfig {
+    /// Tamanho maximo desejado para cada segmento, em bytes.
+    pub max_segment_size: u64,
+    /// Tamanho maximo aceito para o conteudo original de um chunk, em bytes.
+    /// O formato cifrado pode acrescentar 49 bytes de cabecalho e tag AEAD.
+    pub max_block_size: u64,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            max_segment_size: 64 * 1024 * 1024,
+            max_block_size: 64 * 1024 * 1024,
+        }
+    }
+}
+
+/// Referencia fisica de um chunk dentro de um arquivo dividido.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChunkReference {
+    pub offset: usize,
+    pub length: usize,
+    pub block_id: BlockId,
+}
+
+/// Falhas possiveis nas operacoes do motor de armazenamento.
+#[derive(Debug)]
+pub enum StorageError {
+    Io(io::Error),
+    Index(String),
+    Crypto(CryptoError),
+    InvalidConfiguration(&'static str),
+    Corrupt(String),
+    NotFound,
+}
+
+impl std::fmt::Display for StorageError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(formatter, "erro de I/O: {error}"),
+            Self::Index(error) => write!(formatter, "erro no indice persistente: {error}"),
+            Self::Crypto(error) => write!(formatter, "erro criptografico: {error}"),
+            Self::InvalidConfiguration(error) => {
+                write!(formatter, "configuracao invalida: {error}")
+            }
+            Self::Corrupt(error) => write!(formatter, "dados corrompidos: {error}"),
+            Self::NotFound => formatter.write_str("bloco nao encontrado"),
+        }
+    }
+}
+
+impl std::error::Error for StorageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Crypto(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for StorageError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+impl From<CryptoError> for StorageError {
+    fn from(error: CryptoError) -> Self {
+        Self::Crypto(error)
+    }
+}
+
+/// Bloco indexado considerado durante uma verificacao de coleta.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GarbageCollectionBlock {
+    pub account_id: String,
+    pub cas_id: Option<String>,
+    pub segment_id: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct IntegrityReport {
+    pub blocks_checked: usize,
+    pub cas_entries_checked: usize,
+    pub orphan_segments_removed: usize,
+    pub orphan_tail_segments_recovered: usize,
+}
+
+/// Armazenamento append-only com indice redb, CAS por conta e Bloom Filter.
+pub struct Storage {
+    root: PathBuf,
+    config: StorageConfig,
+    index: PersistentIndex,
+    segments: Mutex<SegmentManager>,
+    bloom: Mutex<BloomFilter>,
+    bloom_path: PathBuf,
+    write_lock: Mutex<()>,
+    gc_gate: RwLock<()>,
+    recovered_orphan_segments: usize,
+    recovered_tail_segments: usize,
+}
+
+impl Storage {
+    /// Abre ou cria um armazenamento no diretorio informado.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se a configuracao for invalida, se o diretorio nao puder
+    /// ser preparado ou se o indice persistente nao puder ser aberto.
+    pub fn open(root: impl AsRef<Path>, config: StorageConfig) -> Result<Self, StorageError> {
+        if config.max_segment_size == 0 {
+            return Err(StorageError::InvalidConfiguration(
+                "max_segment_size deve ser maior que zero",
+            ));
+        }
+        if config.max_block_size == 0 {
+            return Err(StorageError::InvalidConfiguration(
+                "max_block_size deve ser maior que zero",
+            ));
+        }
+
+        let root = root.as_ref().to_path_buf();
+        fs::create_dir_all(&root)?;
+        let index = PersistentIndex::open(&root.join("index.redb"))?;
+        let bloom_path = root.join("bloom.bin");
+        let cas_count = index.cas_count()?;
+        let cas_fingerprint = index.cas_fingerprint()?;
+        let (bloom, rebuilt) = match BloomFilter::load(&bloom_path, cas_count, &cas_fingerprint)? {
+            Some(filter) => (filter, false),
+            None => (BloomFilter::from_keys(&index.cas_keys()?), true),
+        };
+        if rebuilt {
+            bloom.persist(&bloom_path)?;
+        }
+        let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
+        let recovered_orphan_segments = segments.remove_unreferenced(&index.segment_ids()?)?;
+        let recovered_tail_segments = segments
+            .recover_unindexed_tails(&index.segment_ranges()?)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::InvalidData {
+                    StorageError::Corrupt(error.to_string())
+                } else {
+                    StorageError::Io(error)
+                }
+            })?;
+
+        let storage = Self {
+            root,
+            config,
+            index,
+            segments: Mutex::new(segments),
+            bloom: Mutex::new(bloom),
+            bloom_path,
+            write_lock: Mutex::new(()),
+            gc_gate: RwLock::new(()),
+            recovered_orphan_segments,
+            recovered_tail_segments,
+        };
+        storage.verify_integrity()?;
+        Ok(storage)
+    }
+
+    /// Persiste um bloco sem criptografia.
+    ///
+    /// Esta operacao de baixo nivel e mantida para dados internos. Conteudo
+    /// de usuario deve usar put_encrypted_chunk.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro para limites invalidos, falhas de disco ou falhas no indice.
+    #[cfg(test)]
+    pub(crate) fn put(&self, account: &AccountId, payload: &[u8]) -> Result<BlockId, StorageError> {
+        let _gc_guard = self
+            .gc_gate
+            .read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+        self.write_payload(account, payload, None, self.config.max_block_size)
+    }
+
+    /// Persiste um payload ja cifrado pelo cliente WASM, sem receber sua chave mestra.
+    ///
+    /// O identificador CAS e extraido do cabecalho versionado do formato Omega.
+    /// A autenticidade AEAD e verificada pelo cliente ao decifrar; o motor mantem
+    /// o payload opaco e o associa ao namespace da conta.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro para formato/versao invalidos, limites, disco ou indice.
+    pub fn put_encrypted_payload(
+        &self,
+        account: &AccountId,
+        encrypted_payload: &[u8],
+    ) -> Result<BlockId, StorageError> {
+        let _gc_guard = self
+            .gc_gate
+            .read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+        let identifier = encrypted_content_id(encrypted_payload)?;
+        if let Some(block_id) = self.find_cas_block(account, &identifier)? {
+            return Ok(block_id);
+        }
+        let cas_key = make_cas_key(account, &identifier);
+
+        let encrypted_limit = self.config.max_block_size.checked_add(49).ok_or(
+            StorageError::InvalidConfiguration("limite criptografico excedido"),
+        )?;
+        let block_id =
+            self.write_payload(account, encrypted_payload, Some(&cas_key), encrypted_limit)?;
+        self.bloom
+            .lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
+            .insert(&cas_key);
+        Ok(block_id)
+    }
+
+    /// Cifra e persiste um chunk, reutilizando o bloco CAS quando ele ja existe.
+    ///
+    /// A chave mestra e fornecida pelo cliente e nunca e persistida no disco.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro para chave, tamanho, integridade, disco ou indice invalidos.
+    #[cfg(test)]
+    pub(crate) fn put_encrypted_chunk(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        plaintext: &[u8],
+    ) -> Result<BlockId, StorageError> {
+        let _gc_guard = self
+            .gc_gate
+            .read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+
+        let payload_len = u64::try_from(plaintext.len())
+            .map_err(|_| StorageError::InvalidConfiguration("chunk grande demais"))?;
+        if payload_len > self.config.max_block_size {
+            return Err(StorageError::InvalidConfiguration(
+                "chunk excede max_block_size",
+            ));
+        }
+
+        let identifier = content_id(account, master_key, plaintext);
+        let cas_key = make_cas_key(account, &identifier);
+        if let Some(block_id) = self.find_cas_block(account, &identifier)? {
+            return Ok(block_id);
+        }
+
+        let encrypted = encrypt_chunk(account, master_key, plaintext)?;
+        let encrypted_limit = self.config.max_block_size.checked_add(49).ok_or(
+            StorageError::InvalidConfiguration("limite criptografico excedido"),
+        )?;
+        let block_id = self.write_payload(account, &encrypted, Some(&cas_key), encrypted_limit)?;
+        self.bloom
+            .lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
+            .insert(&cas_key);
+        Ok(block_id)
+    }
+
+    /// Divide um arquivo usando FastCDC de streaming e persiste chunks ausentes.
+    ///
+    /// A identidade CAS faz com que edicoes locais reutilizem chunks inalterados.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se os limites de chunking forem invalidos ou alguma gravacao falhar.
+    #[cfg(test)]
+    pub(crate) fn put_file(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        content: &[u8],
+        chunking: ChunkingConfig,
+    ) -> Result<Vec<ChunkReference>, StorageError> {
+        self.put_reader(account, master_key, Cursor::new(content), chunking)
+    }
+
+    /// Processa um leitor em fluxo, mantendo em memoria somente o chunk atual.
+    ///
+    /// Cada chunk e cifrado, deduplicado e persistido antes da leitura do proximo.
+    /// O retorno contem metadados, nao o conteudo integral do arquivo.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro para limites invalidos, falhas de leitura, criptografia ou disco.
+    #[cfg(test)]
+    pub(crate) fn put_reader<R: Read>(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        reader: R,
+        chunking: ChunkingConfig,
+    ) -> Result<Vec<ChunkReference>, StorageError> {
+        let chunker =
+            stream_content(reader, chunking).map_err(StorageError::InvalidConfiguration)?;
+        let mut references = Vec::new();
+        for result in chunker {
+            let chunk =
+                result.map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
+            let offset = usize::try_from(chunk.offset)
+                .map_err(|_| StorageError::InvalidConfiguration("offset do chunk excede usize"))?;
+            let length = chunk.length;
+            let block_id = self.put_encrypted_chunk(account, master_key, &chunk.data)?;
+            references.push(ChunkReference {
+                offset,
+                length,
+                block_id,
+            });
+        }
+        Ok(references)
+    }
+
+    /// Le e decifra um chunk previamente persistido.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se o bloco nao existir ou se a autenticacao falhar.
+    #[cfg(test)]
+    pub(crate) fn get_encrypted_chunk(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        block_id: BlockId,
+    ) -> Result<Vec<u8>, StorageError> {
+        let encrypted = self.get(account, block_id)?;
+        decrypt_chunk(account, master_key, &encrypted).map_err(StorageError::from)
+    }
+
+    /// Verifica a existencia exata de um chunk usando Bloom e o indice CAS.
+    ///
+    /// Um falso positivo do Bloom Filter nunca e tratado como existencia real.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se o Bloom Filter ou o indice persistente falharem.
+    #[cfg(test)]
+    pub(crate) fn contains_chunk(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        plaintext: &[u8],
+    ) -> Result<bool, StorageError> {
+        let identifier = content_id(account, master_key, plaintext);
+        self.contains_cas(account, &identifier)
+    }
+
+    /// Confirma a existencia de um identificador CAS derivado no cliente.
+    ///
+    /// A consulta positiva do Bloom e sempre confirmada no indice redb.
+    pub fn contains_cas(
+        &self,
+        account: &AccountId,
+        identifier: &[u8; 32],
+    ) -> Result<bool, StorageError> {
+        Ok(self.find_cas_block(account, identifier)?.is_some())
+    }
+
+    /// Recupera o payload cifrado a partir do identificador CAS da conta.
+    ///
+    /// # Errors
+    ///
+    /// Retorna NotFound quando o CAS nao existe no namespace da conta.
+    pub fn get_by_cas(
+        &self,
+        account: &AccountId,
+        identifier: &[u8; 32],
+    ) -> Result<Vec<u8>, StorageError> {
+        let block_id = self
+            .find_cas_block(account, identifier)?
+            .ok_or(StorageError::NotFound)?;
+        self.get(account, block_id)
+    }
+
+    /// Consulta somente a probabilidade de existencia de um identificador CAS.
+    ///
+    /// Um resultado positivo exige confirmacao posterior por contains_cas.
+    pub fn might_contain_cas(
+        &self,
+        account: &AccountId,
+        identifier: &[u8; 32],
+    ) -> Result<bool, StorageError> {
+        let key = make_cas_key(account, identifier);
+        self.bloom
+            .lock()
+            .map(|filter| filter.contains(&key))
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))
+    }
+
+    fn find_cas_block(
+        &self,
+        account: &AccountId,
+        identifier: &[u8; 32],
+    ) -> Result<Option<BlockId>, StorageError> {
+        if !self.might_contain_cas(account, identifier)? {
+            return Ok(None);
+        }
+        self.index.get_cas(&make_cas_key(account, identifier))
+    }
+
+    /// Consulta somente a probabilidade de existencia no Bloom Filter.
+    ///
+    /// true significa possivel existencia; a confirmacao exige consultar o indice.
+    #[cfg(test)]
+    pub(crate) fn might_contain_chunk(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        plaintext: &[u8],
+    ) -> Result<bool, StorageError> {
+        let identifier = content_id(account, master_key, plaintext);
+        let key = make_cas_key(account, &identifier);
+        self.bloom
+            .lock()
+            .map(|filter| filter.contains(&key))
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))
+    }
+
+    /// Persiste o Bloom Filter em arquivo atomico.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se o filtro nao puder ser sincronizado no disco.
+    pub fn flush(&self) -> Result<(), StorageError> {
+        self.bloom
+            .lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
+            .persist(&self.bloom_path)?;
+        Ok(())
+    }
+
+    /// Valida todos os registros indexados e a consistencia do indice CAS.
+    pub fn verify_integrity(&self) -> Result<IntegrityReport, StorageError> {
+        let entries = self.index.block_entries()?;
+        let mut known_blocks = HashMap::new();
+        for (key, _) in &entries {
+            let (account, block_id) = decode_block_key(key)?;
+            known_blocks.insert(*block_id.as_bytes(), account);
+        }
+        let mut blocks_checked = 0;
+        for (key, _) in entries {
+            let (account, block_id) = decode_block_key(&key)?;
+            self.get(&account, block_id)?;
+            blocks_checked += 1;
+        }
+        let cas_entries = self.index.cas_entries()?;
+        for (key, block_id) in &cas_entries {
+            let (account, _) = decode_cas_key(key)?;
+            let Some(block_account) = known_blocks.get(block_id) else {
+                return Err(StorageError::Corrupt(
+                    "entrada CAS referencia bloco inexistente".to_owned(),
+                ));
+            };
+            if account.as_str() != block_account.as_str() {
+                return Err(StorageError::Corrupt(
+                    "entrada CAS atravessa namespace de conta".to_owned(),
+                ));
+            }
+        }
+        Ok(IntegrityReport {
+            blocks_checked,
+            cas_entries_checked: cas_entries.len(),
+            orphan_segments_removed: self.recovered_orphan_segments,
+            orphan_tail_segments_recovered: self.recovered_tail_segments,
+        })
+    }
+
+    /// Fecha o segmento atual antes de iniciar um ciclo administrativo de GC.
+    pub fn seal_active_segment(&self) -> Result<(), StorageError> {
+        let _gc_guard = self
+            .gc_gate
+            .write()
+            .map_err(|_| StorageError::Corrupt("trava exclusiva de GC envenenada".to_owned()))?;
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+        self.segments
+            .lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
+            .seal_active()?;
+        Ok(())
+    }
+
+    /// Lista registros em segmentos fechados e antigos, para verificacao externa de referencias.
+    pub fn garbage_collection_inventory(
+        &self,
+        minimum_age_seconds: u64,
+    ) -> Result<Vec<GarbageCollectionBlock>, StorageError> {
+        let _gc_guard = self
+            .gc_gate
+            .read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
+        let active = self
+            .segments
+            .lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
+            .active_segment_id();
+        let cas_by_block = self
+            .index
+            .cas_entries()?
+            .into_iter()
+            .map(|(key, block_id)| {
+                let (_, cas_id) = decode_cas_key(&key)?;
+                Ok((block_id, hex::encode(cas_id)))
+            })
+            .collect::<Result<HashMap<_, _>, StorageError>>()?;
+        let now = std::time::SystemTime::now();
+        let mut inventory = Vec::new();
+        for (key, entry) in self.index.block_entries()? {
+            if Some(entry.segment_id) == active {
+                continue;
+            }
+            let path = self
+                .root
+                .join("packs")
+                .join(format!("pack-{:016x}.pack", entry.segment_id));
+            let metadata = fs::metadata(&path)?;
+            let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
+            let age = now.duration_since(modified).unwrap_or_default().as_secs();
+            if age < minimum_age_seconds {
+                continue;
+            }
+            let (account, block_id) = decode_block_key(&key)?;
+            inventory.push(GarbageCollectionBlock {
+                account_id: account.as_str().to_owned(),
+                cas_id: cas_by_block.get(block_id.as_bytes()).cloned(),
+                segment_id: entry.segment_id,
+            });
+        }
+        Ok(inventory)
+    }
+
+    /// Remove segmentos somente depois que a verificacao externa confirmou todos os CAS como orfaos.
+    pub fn collect_unreferenced_segments(
+        &self,
+        segment_ids: &HashSet<u64>,
+        verified_orphans: &HashSet<(String, String)>,
+    ) -> Result<usize, StorageError> {
+        if segment_ids.is_empty() {
+            return Ok(0);
+        }
+        let _gc_guard = self
+            .gc_gate
+            .write()
+            .map_err(|_| StorageError::Corrupt("trava exclusiva de GC envenenada".to_owned()))?;
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+        let active = self
+            .segments
+            .lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
+            .active_segment_id();
+        if active.is_some_and(|id| segment_ids.contains(&id)) {
+            return Err(StorageError::Corrupt(
+                "GC tentou remover segmento ativo".to_owned(),
+            ));
+        }
+        let entries = self.index.block_entries()?;
+        let cas_by_block = self
+            .index
+            .cas_entries()?
+            .into_iter()
+            .map(|(key, block_id)| {
+                let (account, cas_id) = decode_cas_key(&key)?;
+                Ok((block_id, (account.as_str().to_owned(), hex::encode(cas_id))))
+            })
+            .collect::<Result<HashMap<_, _>, StorageError>>()?;
+        let mut found_segments = HashSet::new();
+        for (key, entry) in &entries {
+            if !segment_ids.contains(&entry.segment_id) {
+                continue;
+            }
+            found_segments.insert(entry.segment_id);
+            let (account, block_id) = decode_block_key(key)?;
+            let Some((cas_account, cas_id)) = cas_by_block.get(block_id.as_bytes()) else {
+                return Err(StorageError::Corrupt(
+                    "GC recusou bloco sem identificador CAS".to_owned(),
+                ));
+            };
+            if cas_account != account.as_str()
+                || !verified_orphans.contains(&(account.as_str().to_owned(), cas_id.clone()))
+            {
+                return Err(StorageError::Corrupt(
+                    "GC recusou segmento sem confirmacao de orfandade".to_owned(),
+                ));
+            }
+        }
+        if found_segments != segment_ids.clone() {
+            return Err(StorageError::Corrupt(
+                "GC recebeu segmento sem inventario completo".to_owned(),
+            ));
+        }
+        let removed = self.index.remove_segments(segment_ids)?;
+        let remaining_cas = self.index.cas_keys()?;
+        let rebuilt = BloomFilter::from_keys(&remaining_cas);
+        rebuilt.persist(&self.bloom_path)?;
+        *self
+            .bloom
+            .lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))? = rebuilt;
+        let packs = self
+            .segments
+            .lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?;
+        packs.remove_unreferenced(&self.index.segment_ids()?)?;
+        Ok(removed)
+    }
+
+    /// Retorna a quantidade de segmentos de packfile existentes.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se o diretorio de segmentos nao puder ser lido.
+    pub fn segment_count(&self) -> Result<usize, StorageError> {
+        self.segments
+            .lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
+            .count()
+            .map_err(StorageError::from)
+    }
+
+    fn write_payload(
+        &self,
+        account: &AccountId,
+        payload: &[u8],
+        cas_key: Option<&[u8]>,
+        max_payload_size: u64,
+    ) -> Result<BlockId, StorageError> {
+        let payload_len = u64::try_from(payload.len())
+            .map_err(|_| StorageError::InvalidConfiguration("bloco grande demais"))?;
+        if payload_len > max_payload_size {
+            return Err(StorageError::InvalidConfiguration(
+                "bloco excede o limite de payload",
+            ));
+        }
+
+        let block_id = BlockId::new();
+        let checksum = *blake3::hash(payload).as_bytes();
+        let account_bytes = account.as_bytes();
+        let account_len = u16::try_from(account_bytes.len()).map_err(|_| {
+            StorageError::InvalidConfiguration("identificador de conta grande demais")
+        })?;
+        let record_len = (RECORD_HEADER_SIZE as u64)
+            .checked_add(u64::from(account_len))
+            .and_then(|length| length.checked_add(payload_len))
+            .ok_or(StorageError::InvalidConfiguration("registro grande demais"))?;
+
+        let mut record = Vec::with_capacity(
+            usize::try_from(record_len)
+                .map_err(|_| StorageError::InvalidConfiguration("registro grande demais"))?,
+        );
+        record.extend_from_slice(RECORD_MAGIC);
+        record.push(RECORD_VERSION);
+        record.extend_from_slice(&[0_u8; 3]);
+        record.extend_from_slice(&account_len.to_be_bytes());
+        record.extend_from_slice(block_id.as_bytes());
+        record.extend_from_slice(&payload_len.to_be_bytes());
+        record.extend_from_slice(&checksum);
+        record.extend_from_slice(account_bytes);
+        record.extend_from_slice(payload);
+
+        let block_key = make_index_key(account, block_id);
+        let (segment_id, offset) = self
+            .segments
+            .lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
+            .append(&record)?;
+
+        let entry = IndexEntry {
+            segment_id,
+            offset,
+            record_len,
+            payload_len,
+            checksum,
+        };
+        match cas_key {
+            Some(key) => self
+                .index
+                .insert_with_cas(&block_key, key, entry, block_id)?,
+            None => self.index.insert(&block_key, entry)?,
+        }
+        Ok(block_id)
+    }
+
+    pub fn get(&self, account: &AccountId, block_id: BlockId) -> Result<Vec<u8>, StorageError> {
+        let _gc_guard = self
+            .gc_gate
+            .read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
+        let key = make_index_key(account, block_id);
+        let entry = self.index.get(&key)?.ok_or(StorageError::NotFound)?;
+        if entry.payload_len > self.config.max_block_size.saturating_add(49) {
+            return Err(StorageError::Corrupt(
+                "tamanho registrado excede o limite configurado".to_owned(),
+            ));
+        }
+
+        let path = self
+            .root
+            .join("packs")
+            .join(format!("pack-{:016x}.pack", entry.segment_id));
+        let mut file = File::open(path)?;
+        let segment_length = file.metadata()?.len();
+        let record_end = entry
+            .offset
+            .checked_add(entry.record_len)
+            .ok_or_else(|| StorageError::Corrupt("limites do registro excedidos".to_owned()))?;
+        if entry.record_len < RECORD_HEADER_SIZE as u64 || record_end > segment_length {
+            return Err(StorageError::Corrupt(
+                "registro fora dos limites do segmento".to_owned(),
+            ));
+        }
+        file.seek(SeekFrom::Start(entry.offset))?;
+
+        let mut header = [0_u8; RECORD_HEADER_SIZE];
+        file.read_exact(&mut header)?;
+        if &header[0..4] != RECORD_MAGIC || header[4] != RECORD_VERSION {
+            return Err(StorageError::Corrupt(
+                "assinatura ou versao do registro invalida".to_owned(),
+            ));
+        }
+        if header[5..8] != [0_u8; 3] {
+            return Err(StorageError::Corrupt(
+                "campos reservados do registro nao estao zerados".to_owned(),
+            ));
+        }
+
+        let account_len = usize::from(u16::from_be_bytes([header[8], header[9]]));
+        let stored_block_id: [u8; 16] =
+            header[10..26].try_into().expect("fatia de dezesseis bytes");
+        let payload_len =
+            u64::from_be_bytes(header[26..34].try_into().expect("fatia de oito bytes"));
+        let mut checksum = [0_u8; 32];
+        checksum.copy_from_slice(&header[34..66]);
+
+        if stored_block_id != *block_id.as_bytes()
+            || payload_len != entry.payload_len
+            || checksum != entry.checksum
+        {
+            return Err(StorageError::Corrupt(
+                "cabecalho diverge do indice persistente".to_owned(),
+            ));
+        }
+        if account_len != account.as_bytes().len() {
+            return Err(StorageError::Corrupt(
+                "tamanho da conta diverge do indice".to_owned(),
+            ));
+        }
+
+        let actual_record_len = (RECORD_HEADER_SIZE as u64)
+            .checked_add(u64::try_from(account_len).expect("tamanho de conta representavel"))
+            .and_then(|length| length.checked_add(payload_len))
+            .ok_or_else(|| StorageError::Corrupt("tamanho do registro excedido".to_owned()))?;
+        if actual_record_len != entry.record_len {
+            return Err(StorageError::Corrupt(
+                "tamanho do registro diverge do indice".to_owned(),
+            ));
+        }
+
+        let mut stored_account = vec![0_u8; account_len];
+        file.read_exact(&mut stored_account)?;
+        if stored_account != account.as_bytes() {
+            return Err(StorageError::Corrupt(
+                "registro pertence a outra conta".to_owned(),
+            ));
+        }
+
+        let payload_size = usize::try_from(payload_len).map_err(|_| {
+            StorageError::Corrupt("bloco grande demais para este processo".to_owned())
+        })?;
+        let mut payload = vec![0_u8; payload_size];
+        file.read_exact(&mut payload)?;
+
+        if blake3::hash(&payload).as_bytes() != &checksum {
+            return Err(StorageError::Corrupt(
+                "checksum BLAKE3 do bloco nao confere".to_owned(),
+            ));
+        }
+
+        Ok(payload)
+    }
+}
+
+impl Drop for Storage {
+    fn drop(&mut self) {
+        if let Ok(filter) = self.bloom.get_mut() {
+            let _ = filter.persist(&self.bloom_path);
+        }
+    }
+}
+
+fn decode_block_key(key: &[u8]) -> Result<(AccountId, BlockId), StorageError> {
+    if key.len() < 2 + 16 {
+        return Err(StorageError::Corrupt("chave de bloco truncada".to_owned()));
+    }
+    let account_len = usize::from(u16::from_be_bytes([key[0], key[1]]));
+    if key.len() != 2 + account_len + 16 {
+        return Err(StorageError::Corrupt(
+            "comprimento da chave de bloco invalido".to_owned(),
+        ));
+    }
+    let account = std::str::from_utf8(&key[2..2 + account_len])
+        .map_err(|_| StorageError::Corrupt("conta da chave de bloco invalida".to_owned()))?;
+    let account = AccountId::new(account.to_owned())
+        .map_err(|error| StorageError::Corrupt(error.to_owned()))?;
+    let block_id = BlockId::from_bytes(
+        key[2 + account_len..]
+            .try_into()
+            .map_err(|_| StorageError::Corrupt("BlockId invalido".to_owned()))?,
+    );
+    Ok((account, block_id))
+}
+
+fn decode_cas_key(key: &[u8]) -> Result<(AccountId, [u8; 32]), StorageError> {
+    if key.len() < 2 + 32 {
+        return Err(StorageError::Corrupt("chave CAS truncada".to_owned()));
+    }
+    let account_len = usize::from(u16::from_be_bytes([key[0], key[1]]));
+    if key.len() != 2 + account_len + 32 {
+        return Err(StorageError::Corrupt(
+            "comprimento da chave CAS invalido".to_owned(),
+        ));
+    }
+    let account = std::str::from_utf8(&key[2..2 + account_len])
+        .map_err(|_| StorageError::Corrupt("conta da chave CAS invalida".to_owned()))?;
+    let account = AccountId::new(account.to_owned())
+        .map_err(|error| StorageError::Corrupt(error.to_owned()))?;
+    let cas_id = key[2 + account_len..]
+        .try_into()
+        .map_err(|_| StorageError::Corrupt("identificador CAS invalido".to_owned()))?;
+    Ok((account, cas_id))
+}
+
+fn make_index_key(account: &AccountId, block_id: BlockId) -> Vec<u8> {
+    let account_bytes = account.as_bytes();
+    let mut key = Vec::with_capacity(2 + account_bytes.len() + 16);
+    key.extend_from_slice(
+        &u16::try_from(account_bytes.len())
+            .expect("identificador validado na criacao")
+            .to_be_bytes(),
+    );
+    key.extend_from_slice(account_bytes);
+    key.extend_from_slice(block_id.as_bytes());
+    key
+}
+
+fn make_cas_key(account: &AccountId, identifier: &[u8; 32]) -> Vec<u8> {
+    let account_bytes = account.as_bytes();
+    let mut key = Vec::with_capacity(2 + account_bytes.len() + identifier.len());
+    key.extend_from_slice(
+        &u16::try_from(account_bytes.len())
+            .expect("identificador validado na criacao")
+            .to_be_bytes(),
+    );
+    key.extend_from_slice(account_bytes);
+    key.extend_from_slice(identifier);
+    key
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::{Storage, StorageConfig, StorageError};
+    use crate::crypto::encrypted_content_id;
+    use crate::{
+        AccountId, AccountMasterKey, ChunkingConfig, CryptoError, decrypt_chunk, encrypt_chunk,
+    };
+
+    fn account() -> AccountId {
+        AccountId::new("conta-teste").expect("conta valida")
+    }
+
+    fn master_key() -> AccountMasterKey {
+        AccountMasterKey::new([0x42_u8; 32])
+    }
+
+    #[test]
+    fn grava_e_le_bloco_com_integridade() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let payload = b"conteudo do bloco";
+
+        let block_id = storage.put(&account(), payload).expect("bloco persistido");
+        let recovered = storage.get(&account(), block_id).expect("bloco lido");
+
+        assert_eq!(recovered, payload);
+    }
+
+    #[test]
+    fn indice_e_packfile_sobrevivem_ao_reinicio() {
+        let directory = tempdir().expect("diretorio temporario");
+        let block_id = {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            storage
+                .put(&account(), b"dado persistente")
+                .expect("bloco persistido")
+        };
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento reaberto");
+        assert_eq!(
+            reopened
+                .get(&account(), block_id)
+                .expect("bloco recuperado"),
+            b"dado persistente"
+        );
+    }
+
+    #[test]
+    fn rotaciona_segmentos_ao_exceder_o_limite_com_registros_que_cabem() {
+        let directory = tempdir().expect("diretorio temporario");
+        let config = StorageConfig {
+            max_segment_size: 240,
+            max_block_size: 1024,
+        };
+        let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
+
+        let first = storage
+            .put(&account(), &[1_u8; 40])
+            .expect("primeiro bloco");
+        let second = storage.put(&account(), &[2_u8; 40]).expect("segundo bloco");
+        let third = storage
+            .put(&account(), &[3_u8; 40])
+            .expect("terceiro bloco");
+
+        assert_eq!(storage.segment_count().expect("segmentos listados"), 2);
+        assert_eq!(
+            storage.get(&account(), first).expect("primeiro"),
+            [1_u8; 40]
+        );
+        assert_eq!(
+            storage.get(&account(), second).expect("segundo"),
+            [2_u8; 40]
+        );
+        assert_eq!(
+            storage.get(&account(), third).expect("terceiro"),
+            [3_u8; 40]
+        );
+        assert_eq!(
+            fs::metadata(directory.path().join("packs/pack-0000000000000001.pack"))
+                .expect("primeiro segmento")
+                .len(),
+            234
+        );
+    }
+
+    #[test]
+    fn registro_maior_que_o_limite_ocupa_segmento_exclusivo() {
+        let directory = tempdir().expect("diretorio temporario");
+        let config = StorageConfig {
+            max_segment_size: 80,
+            max_block_size: 1024,
+        };
+        let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
+
+        let first = storage.put(&account(), &[1_u8; 40]).expect("bloco grande");
+        let second = storage
+            .put(&account(), b"bloco seguinte")
+            .expect("bloco seguinte");
+
+        assert_eq!(storage.segment_count().expect("segmentos"), 2);
+        assert_eq!(
+            storage.get(&account(), first).expect("bloco grande"),
+            [1_u8; 40]
+        );
+        assert_eq!(
+            storage.get(&account(), second).expect("bloco seguinte"),
+            b"bloco seguinte"
+        );
+    }
+
+    #[test]
+    fn reinicializacao_preserva_segmento_antigo_e_grava_em_novo() {
+        let directory = tempdir().expect("diretorio temporario");
+        let first_id = {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            storage
+                .put(&account(), b"registro original")
+                .expect("gravacao")
+        };
+        let first_path = directory.path().join("packs/pack-0000000000000001.pack");
+        let original_bytes = fs::read(&first_path).expect("segmento original");
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento reaberto");
+        let second_id = reopened
+            .put(&account(), b"registro posterior")
+            .expect("nova gravacao");
+
+        assert_eq!(reopened.segment_count().expect("segmentos"), 2);
+        assert_eq!(
+            fs::read(&first_path).expect("segmento original"),
+            original_bytes
+        );
+        assert_eq!(
+            reopened.get(&account(), first_id).expect("bloco original"),
+            b"registro original"
+        );
+        assert_eq!(
+            reopened.get(&account(), second_id).expect("bloco novo"),
+            b"registro posterior"
+        );
+        assert!(
+            directory
+                .path()
+                .join("packs/pack-0000000000000002.pack")
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn escritas_concorrentes_na_mesma_instancia_nao_colidem() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Arc::new(
+            Storage::open(directory.path(), StorageConfig::default()).expect("armazenamento"),
+        );
+        let mut workers = Vec::new();
+
+        for value in 0_u8..12 {
+            let storage = Arc::clone(&storage);
+            workers.push(thread::spawn(move || {
+                let payload = vec![value; 4096];
+                let block_id = storage
+                    .put(&account(), &payload)
+                    .expect("gravacao concorrente");
+                (block_id, payload)
+            }));
+        }
+
+        let mut identifiers = std::collections::HashSet::new();
+        for worker in workers {
+            let (block_id, payload) = worker.join().expect("thread concluida");
+            assert!(identifiers.insert(block_id));
+            assert_eq!(storage.get(&account(), block_id).expect("leitura"), payload);
+        }
+        assert_eq!(identifiers.len(), 12);
+        assert_eq!(storage.segment_count().expect("segmentos"), 1);
+    }
+
+    #[test]
+    fn rejeita_segmento_truncado_antes_de_ler_o_payload() {
+        use std::fs::OpenOptions;
+
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        storage
+            .put(&account(), b"conteudo persistido")
+            .expect("bloco");
+        drop(storage);
+
+        let path = directory.path().join("packs/pack-0000000000000001.pack");
+        let file = OpenOptions::new().write(true).open(path).expect("packfile");
+        file.set_len(20).expect("segmento truncado");
+        file.sync_all().expect("truncamento sincronizado");
+
+        assert!(matches!(
+            Storage::open(directory.path(), StorageConfig::default()),
+            Err(StorageError::Corrupt(_))
+        ));
+    }
+
+    #[test]
+    fn rejeita_configuracao_com_limite_zero() {
+        let directory = tempdir().expect("diretorio temporario");
+        assert!(
+            Storage::open(
+                directory.path(),
+                StorageConfig {
+                    max_segment_size: 0,
+                    max_block_size: 1,
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            Storage::open(
+                directory.path(),
+                StorageConfig {
+                    max_segment_size: 1,
+                    max_block_size: 0,
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn detecta_cabecalho_de_registro_corrompido() {
+        use std::fs::OpenOptions;
+        use std::io::{Seek, SeekFrom, Write};
+
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        storage
+            .put(&account(), b"cabecalho")
+            .expect("bloco persistido");
+        drop(storage);
+
+        let path = directory.path().join("packs/pack-0000000000000001.pack");
+        let mut file = OpenOptions::new().write(true).open(path).expect("packfile");
+        file.seek(SeekFrom::Start(4)).expect("campo versao");
+        file.write_all(&[0xff]).expect("versao corrompida");
+        file.sync_all().expect("alteracao sincronizada");
+
+        assert!(matches!(
+            Storage::open(directory.path(), StorageConfig::default()),
+            Err(StorageError::Corrupt(_))
+        ));
+    }
+
+    #[test]
+    fn isola_a_busca_por_conta() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let block_id = storage
+            .put(&account(), b"segredo")
+            .expect("bloco persistido");
+        let outra_conta = AccountId::new("outra-conta").expect("conta valida");
+
+        assert!(matches!(
+            storage.get(&outra_conta, block_id),
+            Err(StorageError::NotFound)
+        ));
+    }
+
+    #[test]
+    fn detecta_corrupcao_no_payload() {
+        use std::fs::OpenOptions;
+        use std::io::{Seek, SeekFrom, Write};
+
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        storage
+            .put(&account(), b"conteudo original")
+            .expect("bloco persistido");
+        let segment_path = fs::read_dir(directory.path().join("packs"))
+            .expect("diretorio de packs")
+            .next()
+            .expect("segmento existente")
+            .expect("entrada valida")
+            .path();
+        drop(storage);
+
+        let mut file = OpenOptions::new()
+            .write(true)
+            .open(segment_path)
+            .expect("packfile aberto");
+        file.seek(SeekFrom::End(-1)).expect("fim do arquivo");
+        file.write_all(&[0xff]).expect("payload alterado");
+        file.sync_all().expect("alteracao sincronizada");
+
+        assert!(matches!(
+            Storage::open(directory.path(), StorageConfig::default()),
+            Err(StorageError::Corrupt(_))
+        ));
+    }
+
+    #[test]
+    fn rejeita_bloco_acima_do_limite() {
+        let directory = tempdir().expect("diretorio temporario");
+        let config = StorageConfig {
+            max_segment_size: 128,
+            max_block_size: 4,
+        };
+        let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
+
+        assert!(matches!(
+            storage.put(&account(), b"grande"),
+            Err(StorageError::InvalidConfiguration(_))
+        ));
+    }
+
+    #[test]
+    fn blocos_iguais_sao_gravados_separadamente_na_api_bruta() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+
+        let first = storage
+            .put(&account(), b"mesmo conteudo")
+            .expect("primeiro");
+        let second = storage.put(&account(), b"mesmo conteudo").expect("segundo");
+
+        assert_ne!(first, second);
+        assert_eq!(
+            storage.get(&account(), first).expect("primeiro lido"),
+            b"mesmo conteudo"
+        );
+        assert_eq!(
+            storage.get(&account(), second).expect("segundo lido"),
+            b"mesmo conteudo"
+        );
+    }
+
+    #[test]
+    fn persiste_payload_cifrado_pelo_cliente_sem_receber_chave() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+        let plaintext = b"cifrado no cliente";
+        let encrypted = encrypt_chunk(&account(), &master, plaintext).expect("cifragem no cliente");
+        let identifier = crate::crypto::encrypted_content_id(&encrypted).expect("CAS do cliente");
+        assert!(
+            !storage
+                .contains_cas(&account(), &identifier)
+                .expect("probe inicial")
+        );
+        assert!(
+            !storage
+                .might_contain_cas(&account(), &identifier)
+                .expect("Bloom inicial")
+        );
+
+        let first = storage
+            .put_encrypted_payload(&account(), &encrypted)
+            .expect("payload cifrado persistido");
+        let second = storage
+            .put_encrypted_payload(&account(), &encrypted)
+            .expect("CAS reutilizado");
+
+        assert_eq!(first, second);
+        assert!(
+            storage
+                .contains_cas(&account(), &identifier)
+                .expect("probe exato")
+        );
+        assert!(
+            storage
+                .might_contain_cas(&account(), &identifier)
+                .expect("Bloom positivo")
+        );
+        assert_eq!(
+            storage.get(&account(), first).expect("payload bruto"),
+            encrypted
+        );
+        assert_ne!(
+            storage.get(&account(), first).expect("payload bruto"),
+            plaintext.as_slice()
+        );
+        assert_eq!(
+            decrypt_chunk(&account(), &master, &encrypted).expect("decifragem no cliente"),
+            plaintext
+        );
+        assert_eq!(storage.segment_count().expect("segmentos"), 1);
+    }
+
+    #[test]
+    fn rejeita_payload_cifrado_com_formato_invalido() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        assert!(matches!(
+            storage.put_encrypted_payload(&account(), &[1_u8; 48]),
+            Err(StorageError::Crypto(CryptoError::InvalidFormat))
+        ));
+        assert!(matches!(
+            storage.put_encrypted_payload(&account(), &[0_u8; 49]),
+            Err(StorageError::Crypto(CryptoError::UnsupportedVersion))
+        ));
+    }
+
+    #[test]
+    fn deduplica_conteudo_na_mesma_conta() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+
+        let first = storage
+            .put_encrypted_chunk(&account(), &master, b"chunk repetido")
+            .expect("primeiro chunk");
+        let second = storage
+            .put_encrypted_chunk(&account(), &master, b"chunk repetido")
+            .expect("segundo chunk");
+
+        assert_eq!(first, second);
+        assert_eq!(storage.segment_count().expect("segmentos"), 1);
+        assert_eq!(
+            storage
+                .get_encrypted_chunk(&account(), &master, first)
+                .expect("chunk decifrado"),
+            b"chunk repetido"
+        );
+    }
+
+    #[test]
+    fn nao_deduplica_entre_contas() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let first_key = master_key();
+        let second_account = AccountId::new("outra-conta").expect("conta valida");
+        let second_key = master_key();
+
+        let first = storage
+            .put_encrypted_chunk(&account(), &first_key, b"mesmo conteudo")
+            .expect("primeira conta");
+        let second = storage
+            .put_encrypted_chunk(&second_account, &second_key, b"mesmo conteudo")
+            .expect("segunda conta");
+
+        assert_ne!(first, second);
+        assert_eq!(storage.segment_count().expect("segmentos"), 1);
+    }
+
+    #[test]
+    fn cas_persiste_apos_reinicio() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        let first = {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            storage
+                .put_encrypted_chunk(&account(), &master, b"persistente")
+                .expect("chunk persistido")
+        };
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento reaberto");
+        let second = reopened
+            .put_encrypted_chunk(&account(), &master, b"persistente")
+            .expect("chunk encontrado");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn bloom_filter_e_reconstruido_se_estiver_corrompido() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            storage
+                .put_encrypted_chunk(&account(), &master, b"indice autoritativo")
+                .expect("chunk persistido");
+            storage.flush().expect("Bloom persistido");
+        }
+        fs::write(directory.path().join("bloom.bin"), b"corrompido").expect("Bloom corrompido");
+
+        let reopened =
+            Storage::open(directory.path(), StorageConfig::default()).expect("Bloom reconstruido");
+        assert!(
+            reopened
+                .contains_chunk(&account(), &master, b"indice autoritativo")
+                .expect("consulta CAS")
+        );
+    }
+
+    #[test]
+    fn filtro_bloom_nao_substitui_a_confirmacao_no_indice() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+
+        assert!(
+            !storage
+                .contains_chunk(&account(), &master, b"nao armazenado")
+                .expect("consulta exata")
+        );
+    }
+
+    #[test]
+    fn falso_positivo_do_bloom_e_confirmado_no_indice_cas() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+        let plaintext = b"nao armazenado";
+        let identifier = crate::crypto::content_id(&account(), &master, plaintext);
+        let key = super::make_cas_key(&account(), &identifier);
+
+        storage.bloom.lock().expect("Bloom bloqueado").insert(&key);
+
+        assert!(
+            storage
+                .might_contain_chunk(&account(), &master, plaintext)
+                .expect("consulta probabilistica")
+        );
+        assert!(
+            !storage
+                .contains_cas(&account(), &identifier)
+                .expect("consulta exata")
+        );
+    }
+
+    #[test]
+    fn edicao_incremental_reutiliza_chunks_inalterados() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+        let mut original = Vec::with_capacity(2 * 1024 * 1024);
+        let mut state = 0x1234_5678_u32;
+        for _ in 0..2 * 1024 * 1024 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            original.push(state as u8);
+        }
+        let mut edited = original.clone();
+        edited.splice(0..128, [0xAA_u8; 128]);
+
+        let config = ChunkingConfig {
+            min_size: 8 * 1024,
+            average_size: 32 * 1024,
+            max_size: 64 * 1024,
+        };
+        let first = storage
+            .put_file(&account(), &master, &original, config)
+            .expect("arquivo original");
+        let second = storage
+            .put_file(&account(), &master, &edited, config)
+            .expect("arquivo editado");
+
+        let reused = second
+            .iter()
+            .filter(|chunk| {
+                first
+                    .iter()
+                    .any(|previous| previous.block_id == chunk.block_id)
+            })
+            .count();
+        assert!(reused > 0);
+    }
+
+    #[test]
+    fn put_reader_processa_streaming_e_reconstroi_arquivo() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+        let mut original = Vec::with_capacity(1024 * 1024);
+        let mut state = 0xA5A5_1234_u32;
+        for _ in 0..1024 * 1024 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            original.push(state as u8);
+        }
+        let config = ChunkingConfig {
+            min_size: 8 * 1024,
+            average_size: 32 * 1024,
+            max_size: 64 * 1024,
+        };
+        let references = storage
+            .put_reader(
+                &account(),
+                &master,
+                std::io::Cursor::new(original.clone()),
+                config,
+            )
+            .expect("arquivo processado em fluxo");
+
+        assert!(!references.is_empty());
+        let mut recovered = Vec::with_capacity(original.len());
+        for reference in references {
+            assert_eq!(reference.offset, recovered.len());
+            let plaintext = storage
+                .get_encrypted_chunk(&account(), &master, reference.block_id)
+                .expect("chunk autenticado");
+            assert_eq!(plaintext.len(), reference.length);
+            recovered.extend_from_slice(&plaintext);
+        }
+        assert_eq!(recovered, original);
+    }
+
+    #[test]
+    fn reconstrui_bloom_quando_fingerprint_diverge_com_mesma_contagem() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            storage
+                .put_encrypted_chunk(&account(), &master, b"conteudo autoritativo")
+                .expect("chunk persistido");
+            storage.flush().expect("Bloom persistido");
+        }
+
+        let bloom_path = directory.path().join("bloom.bin");
+        let mut bytes = fs::read(&bloom_path).expect("Bloom lido");
+        bytes[33] ^= 0x80;
+        let checksum_offset = bytes.len() - 32;
+        let checksum = blake3::hash(&bytes[..checksum_offset]);
+        bytes[checksum_offset..].copy_from_slice(checksum.as_bytes());
+        fs::write(&bloom_path, bytes).expect("Bloom divergente gravado");
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("Bloom reconstruido pelo indice");
+        assert!(
+            reopened
+                .contains_chunk(&account(), &master, b"conteudo autoritativo")
+                .expect("consulta exata")
+        );
+    }
+
+    #[test]
+    fn reconstrui_bloom_versao_legada_apos_atualizacao_do_formato() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        let identifier;
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            let encrypted =
+                encrypt_chunk(&account(), &master, b"migracao bloom").expect("chunk cifrado");
+            identifier =
+                crate::crypto::encrypted_content_id(&encrypted).expect("identificador CAS");
+            storage
+                .put_encrypted_payload(&account(), &encrypted)
+                .expect("chunk persistido");
+            storage.flush().expect("Bloom persistido");
+        }
+
+        let bloom_path = directory.path().join("bloom.bin");
+        let mut bytes = fs::read(&bloom_path).expect("Bloom lido");
+        bytes[4] = 1;
+        fs::write(&bloom_path, bytes).expect("formato legado simulado");
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("Bloom legado reconstruido");
+        assert!(
+            reopened
+                .contains_cas(&account(), &identifier)
+                .expect("CAS encontrado")
+        );
+        assert_eq!(fs::read(bloom_path).expect("Bloom atualizado")[4], 2);
+    }
+
+    #[test]
+    fn segmento_ativo_precisa_ser_selado_antes_de_entrar_no_inventario_gc() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        let encrypted = encrypt_chunk(&account(), &master_key(), b"segmento ativo").unwrap();
+        storage
+            .put_encrypted_payload(&account(), &encrypted)
+            .unwrap();
+        assert!(storage.garbage_collection_inventory(0).unwrap().is_empty());
+        storage.seal_active_segment().unwrap();
+        assert_eq!(storage.garbage_collection_inventory(0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn gc_remove_segmento_somente_apos_prova_de_orfandade() {
+        let directory = tempdir().expect("diretorio temporario");
+        let account = account();
+        let identifier;
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            let encrypted = encrypt_chunk(&account, &master_key(), b"bloco para GC").unwrap();
+            identifier = encrypted_content_id(&encrypted).unwrap();
+            storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        }
+        let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        let inventory = storage.garbage_collection_inventory(0).unwrap();
+        assert_eq!(inventory.len(), 1);
+        let segment = inventory[0].segment_id;
+        let mut segments = HashSet::new();
+        segments.insert(segment);
+        assert!(
+            storage
+                .collect_unreferenced_segments(&segments, &HashSet::new())
+                .is_err()
+        );
+        assert!(storage.contains_cas(&account, &identifier).unwrap());
+
+        let mut verified = HashSet::new();
+        verified.insert((account.as_str().to_owned(), hex::encode(identifier)));
+        assert_eq!(
+            storage
+                .collect_unreferenced_segments(&segments, &verified)
+                .unwrap(),
+            1
+        );
+        assert!(!storage.contains_cas(&account, &identifier).unwrap());
+        assert_eq!(storage.segment_count().unwrap(), 0);
+        assert_eq!(storage.verify_integrity().unwrap().blocks_checked, 0);
+    }
+
+    #[test]
+    fn recupera_segmento_sem_indice_depois_de_interrupcao_do_gc() {
+        let directory = tempdir().expect("diretorio temporario");
+        let account = account();
+        let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            let encrypted = encrypt_chunk(&account, &master_key(), b"registro removido").unwrap();
+            storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        }
+        assert!(pack_path.exists());
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            let mut segments = HashSet::new();
+            segments.insert(1);
+            storage.index.remove_segments(&segments).unwrap();
+        }
+        assert!(pack_path.exists());
+
+        let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        let report = recovered.verify_integrity().unwrap();
+        assert_eq!(report.blocks_checked, 0);
+        assert_eq!(report.orphan_segments_removed, 1);
+        assert!(!pack_path.exists());
+    }
+
+    #[test]
+    fn recupera_cauda_nao_indexada_apos_interrupcao_de_escrita() {
+        let directory = tempdir().expect("diretorio temporario");
+        let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
+        let encrypted = encrypt_chunk(&account(), &master_key(), b"registro valido").unwrap();
+        let identifier = encrypted_content_id(&encrypted).unwrap();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            storage
+                .put_encrypted_payload(&account(), &encrypted)
+                .unwrap();
+        }
+        let tamanho_indexado = fs::metadata(&pack_path).unwrap().len();
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&pack_path)
+            .unwrap();
+        use std::io::Write;
+        file.write_all(b"cauda parcial de crash").unwrap();
+        file.sync_all().unwrap();
+        assert!(fs::metadata(&pack_path).unwrap().len() > tamanho_indexado);
+
+        let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        let report = recovered.verify_integrity().unwrap();
+        assert_eq!(report.orphan_tail_segments_recovered, 1);
+        assert_eq!(fs::metadata(&pack_path).unwrap().len(), tamanho_indexado);
+        assert!(recovered.contains_cas(&account(), &identifier).unwrap());
+    }
+
+    #[test]
+    fn falha_fechada_quando_integridade_do_packfile_e_corrompida() {
+        let directory = tempdir().expect("diretorio temporario");
+        let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            storage
+                .put_encrypted_payload(
+                    &account(),
+                    &encrypt_chunk(&account(), &master_key(), b"integridade").unwrap(),
+                )
+                .unwrap();
+        }
+        let mut bytes = fs::read(&pack_path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x80;
+        fs::write(&pack_path, bytes).unwrap();
+        assert!(Storage::open(directory.path(), StorageConfig::default()).is_err());
+    }
+
+    #[test]
+    fn chave_mestra_invalida_e_rejeitada() {
+        assert!(AccountMasterKey::from_slice(&[1_u8; 31]).is_err());
+    }
+}

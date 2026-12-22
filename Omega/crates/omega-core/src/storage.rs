@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 #[cfg(test)]
 use std::io::Cursor;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -142,7 +142,9 @@ impl Storage {
 
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(&root)?;
-        let index = PersistentIndex::open(&root.join("index.redb"))?;
+        let index_path = root.join("index.redb");
+        let index_existed = index_path.exists();
+        let index = PersistentIndex::open(&index_path)?;
         let bloom_path = root.join("bloom.bin");
         let cas_count = index.cas_count()?;
         let cas_fingerprint = index.cas_fingerprint()?;
@@ -154,6 +156,9 @@ impl Storage {
             bloom.persist(&bloom_path)?;
         }
         let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
+        if !index_existed {
+            rebuild_index_from_packfiles(&root.join("packs"), &index, config.max_block_size)?;
+        }
         let recovered_orphan_segments = segments.remove_unreferenced(&index.segment_ids()?)?;
         let recovered_tail_segments = segments
             .recover_unindexed_tails(&index.segment_ranges()?)
@@ -817,6 +822,135 @@ impl Storage {
     }
 }
 
+fn rebuild_index_from_packfiles(
+    directory: &Path,
+    index: &PersistentIndex,
+    max_block_size: u64,
+) -> Result<usize, StorageError> {
+    let mut paths = fs::read_dir(directory)?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name.strip_prefix("pack-")
+                        .and_then(|value| value.strip_suffix(".pack"))
+                        .is_some_and(|id| u64::from_str_radix(id, 16).is_ok())
+                })
+        })
+        .collect::<Vec<_>>();
+    paths.sort();
+
+    let mut recovered = 0;
+    for path in paths {
+        let segment_id = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("pack-"))
+            .and_then(|value| value.strip_suffix(".pack"))
+            .and_then(|id| u64::from_str_radix(id, 16).ok())
+            .ok_or_else(|| StorageError::Corrupt("nome de segmento invalido".to_owned()))?;
+        let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
+        let segment_length = file.metadata()?.len();
+        let mut offset = 0_u64;
+
+        while offset < segment_length {
+            let remaining = segment_length - offset;
+            if remaining < RECORD_HEADER_SIZE as u64 {
+                file.set_len(offset)?;
+                file.sync_all()?;
+                break;
+            }
+
+            file.seek(SeekFrom::Start(offset))?;
+            let mut header = [0_u8; RECORD_HEADER_SIZE];
+            file.read_exact(&mut header)?;
+            if &header[0..4] != RECORD_MAGIC || header[4] != RECORD_VERSION {
+                return Err(StorageError::Corrupt(
+                    "assinatura ou versao invalida durante reconstrução do indice".to_owned(),
+                ));
+            }
+            if header[5..8] != [0_u8; 3] {
+                return Err(StorageError::Corrupt(
+                    "campos reservados invalidos durante reconstrução do indice".to_owned(),
+                ));
+            }
+
+            let account_length = usize::from(u16::from_be_bytes([header[8], header[9]]));
+            let block_bytes: [u8; 16] = header[10..26]
+                .try_into()
+                .map_err(|_| StorageError::Corrupt("BlockId invalido no packfile".to_owned()))?;
+            let payload_length =
+                u64::from_be_bytes(header[26..34].try_into().map_err(|_| {
+                    StorageError::Corrupt("comprimento invalido no packfile".to_owned())
+                })?);
+            let mut checksum = [0_u8; 32];
+            checksum.copy_from_slice(&header[34..66]);
+
+            if payload_length > max_block_size.saturating_add(49) {
+                return Err(StorageError::Corrupt(
+                    "payload excede o limite durante reconstrução do indice".to_owned(),
+                ));
+            }
+            let record_length = (RECORD_HEADER_SIZE as u64)
+                .checked_add(u64::try_from(account_length).map_err(|_| {
+                    StorageError::Corrupt("conta excede limite durante reconstrução".to_owned())
+                })?)
+                .and_then(|length| length.checked_add(payload_length))
+                .ok_or_else(|| StorageError::Corrupt("registro excede limites".to_owned()))?;
+
+            if record_length > remaining {
+                file.set_len(offset)?;
+                file.sync_all()?;
+                break;
+            }
+
+            let mut account_bytes = vec![0_u8; account_length];
+            file.read_exact(&mut account_bytes)?;
+            let account_text = std::str::from_utf8(&account_bytes)
+                .map_err(|_| StorageError::Corrupt("conta invalida no packfile".to_owned()))?;
+            let account = AccountId::new(account_text.to_owned())
+                .map_err(|error| StorageError::Corrupt(error.to_owned()))?;
+            let payload_size = usize::try_from(payload_length)
+                .map_err(|_| StorageError::Corrupt("payload excede memoria disponivel".to_owned()))?;
+            let mut payload = vec![0_u8; payload_size];
+            file.read_exact(&mut payload)?;
+            if blake3::hash(&payload).as_bytes() != &checksum {
+                return Err(StorageError::Corrupt(
+                    "checksum BLAKE3 invalido durante reconstrução do indice".to_owned(),
+                ));
+            }
+
+            let block_id = BlockId::from_bytes(block_bytes);
+            let entry = IndexEntry {
+                segment_id,
+                offset,
+                record_len: record_length,
+                payload_len: payload_length,
+                checksum,
+            };
+            let block_key = make_index_key(&account, block_id);
+            match encrypted_content_id(&payload) {
+                Ok(identifier) => {
+                    let cas_key = make_cas_key(&account, &identifier);
+                    index.insert_with_cas(&block_key, &cas_key, entry, block_id)?;
+                }
+                Err(_) => index.insert(&block_key, entry)?,
+            }
+
+            offset = offset.checked_add(record_length).ok_or_else(|| {
+                StorageError::Corrupt("offset excedido durante reconstrução do indice".to_owned())
+            })?;
+            recovered += 1;
+        }
+    }
+
+    File::open(directory)?.sync_all()?;
+    Ok(recovered)
+}
+
 impl Drop for Storage {
     fn drop(&mut self) {
         if let Ok(filter) = self.bloom.get_mut() {
@@ -1203,6 +1337,72 @@ mod tests {
             Storage::open(directory.path(), StorageConfig::default()),
             Err(StorageError::Corrupt(_))
         ));
+    }
+
+    #[test]
+    fn reconstrui_indice_redb_ausente_a_partir_dos_packfiles() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        let account = account();
+        let encrypted = encrypt_chunk(&account, &master, b"recuperacao do indice").unwrap();
+        let identifier = encrypted_content_id(&encrypted).unwrap();
+        let tamanho_segmento;
+
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            storage.put_encrypted_payload(&account, &encrypted).unwrap();
+            storage.flush().unwrap();
+            let pack = directory
+                .path()
+                .join("packs/pack-0000000000000001.pack");
+            tamanho_segmento = fs::metadata(pack).unwrap().len();
+        }
+
+        fs::remove_file(directory.path().join("index.redb")).unwrap();
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("indice reconstruido a partir dos packfiles");
+        assert!(reopened.contains_cas(&account, &identifier).unwrap());
+        assert_eq!(
+            reopened.get_by_cas(&account, &identifier).unwrap(),
+            encrypted
+        );
+        let report = reopened.verify_integrity().unwrap();
+        assert_eq!(report.blocks_checked, 1);
+        assert_eq!(report.cas_entries_checked, 1);
+        assert_eq!(
+            fs::metadata(directory.path().join("packs/pack-0000000000000001.pack"))
+                .unwrap()
+                .len(),
+            tamanho_segmento
+        );
+    }
+
+    #[test]
+    fn reconstrucao_do_indice_descarta_somente_cauda_incompleta() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        let account = account();
+        let encrypted = encrypt_chunk(&account, &master, b"registro completo").unwrap();
+        let identifier = encrypted_content_id(&encrypted).unwrap();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        }
+
+        let pack_path = directory
+            .path()
+            .join("packs/pack-0000000000000001.pack");
+        let tamanho_valido = fs::metadata(&pack_path).unwrap().len();
+        let mut pack = OpenOptions::new().append(true).open(&pack_path).unwrap();
+        pack.write_all(b"OMGP").unwrap();
+        pack.sync_all().unwrap();
+        drop(pack);
+        fs::remove_file(directory.path().join("index.redb")).unwrap();
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("registro completo recuperado e cauda parcial truncada");
+        assert!(reopened.contains_cas(&account, &identifier).unwrap());
+        assert_eq!(fs::metadata(pack_path).unwrap().len(), tamanho_valido);
     }
 
     #[test]
