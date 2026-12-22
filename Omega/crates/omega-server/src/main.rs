@@ -2725,7 +2725,8 @@ mod tests {
             Json(GarbageCollectionRequest {
                 minimum_age_seconds: Some(3600),
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(segunda.status(), StatusCode::OK);
         let segunda_body = to_bytes(segunda.into_body(), 64 * 1024).await.unwrap();
         let segunda_json: serde_json::Value = serde_json::from_slice(&segunda_body).unwrap();
