@@ -1369,7 +1369,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    use ed25519_dalek::{Signer, SigningKey};
     use jsonwebtoken::{EncodingKey, Header, encode};
     use omega_core::{AccountMasterKey, encrypt_chunk};
     use std::time::{SystemTime, UNIX_EPOCH};
