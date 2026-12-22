@@ -1683,7 +1683,7 @@ mod tests {
                     .header("access-control-request-method", "POST")
                     .header(
                         "access-control-request-headers",
-                        "authorization,x-aplicativo",
+                        "authorization,x-aplicativo,x-versao-aplicativo,x-chave-id,x-data-assinatura,x-nonce,x-versao-assinatura,x-assinatura,idempotency-key",
                     )
                     .body(Body::empty())
                     .unwrap(),
@@ -1990,6 +1990,23 @@ mod tests {
             "file_id":"arquivo-1","file_name":"teste.bin","content_type":"application/octet-stream","size":19,
             "chunks":[{"cas_id":cas,"offset":0,"length":19}]
         }});
+        let manifesto_com_tamanho_incorreto = serde_json::json!({"manifest":{
+            "file_id":"arquivo-1","file_name":"teste.bin","content_type":"application/octet-stream","size":18,
+            "chunks":[{"cas_id":cas,"offset":0,"length":18}]
+        }});
+        let resposta_tamanho_incorreto = build_router(state.clone())
+            .oneshot(request(
+                "POST",
+                "/api/v1/manifests/commit",
+                serde_json::to_vec(&manifesto_com_tamanho_incorreto).unwrap(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resposta_tamanho_incorreto.status(), StatusCode::BAD_REQUEST);
+        let corpo_tamanho_incorreto =
+            to_bytes(resposta_tamanho_incorreto.into_body(), 1024 * 1024).await.unwrap();
+        assert!(String::from_utf8(corpo_tamanho_incorreto.to_vec()).unwrap().contains("comprimento_chunk_invalido"));
+
         let first = request(
             "POST",
             "/api/v1/manifests/commit",
