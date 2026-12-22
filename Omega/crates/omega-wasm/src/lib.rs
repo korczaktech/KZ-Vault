@@ -3,6 +3,7 @@
 use wasm_bindgen::prelude::*;
 
 /// Identifica a versao estrutural da interface WASM do Omega.
+#[must_use]
 #[wasm_bindgen]
 pub fn versao_estrutural() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
