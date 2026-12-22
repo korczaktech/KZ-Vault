@@ -39,9 +39,9 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 - [x] Deduplicacao CAS isolada criptograficamente por conta (5%)
 - [x] FastCDC, edicao incremental e Bloom Filter persistente/reconstruivel (5%)
 
-**Estado:** concluida (20%). Derivacao BLAKE3 keyed vinculada ao identificador da conta, ChaCha20-Poly1305 autenticado, escrita de usuario exclusivamente cifrada, CAS isolado por conta, FastCDC incremental e Bloom Filter persistente com reconstrução a partir do indice redb.
+**Estado:** concluida (20%). BLAKE3 keyed vinculado a conta e com dominios separados; ChaCha20-Poly1305 executado no cliente WASM; armazenamento de producao aceita somente payload cifrado, sem receber plaintext ou chave mestra; CAS isolado por conta com consulta probabilistica e confirmacao exata; FastCDC incremental no cliente com buffer limitado a duas vezes o chunk maximo; reutilizacao de chunks inalterados; Bloom Filter v2 persistente, com fingerprint CAS atualizado na mesma transacao redb, deteccao de divergencia mesmo com contagem igual e reconstrucao de formatos antigos/corrompidos.
 
-**Evidencia de CI:** execucao `51016279120`, com Rustfmt, Clippy, 39 testes do omega-core e verificacao WebAssembly aprovados.
+**Evidencia de CI:** execucao `51019512730`, com Rustfmt, Clippy, 48 testes do omega-core, 5 testes do omega-wasm e verificacao WebAssembly aprovados.
 
 ## Fase 3 — Protocolo e integracao (20%)
 

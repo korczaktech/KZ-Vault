@@ -62,25 +62,27 @@ O payload cifrado possui:
 | Identificador CAS keyed | 32 bytes |
 | Ciphertext ChaCha20-Poly1305, incluindo tag | Variavel |
 
-O identificador e autenticado como AAD. Na leitura, o Omega valida a tag AEAD e recalcula o identificador CAS a partir do plaintext recuperado.
+O identificador e autenticado como AAD. Na leitura pelo cliente, o WASM valida a tag AEAD e recalcula o identificador CAS a partir do plaintext recuperado. O Data Plane armazena e devolve o payload opaco.
 
 ### Deduplicacao CAS por conta
 
-A tabela `omega_cas` no redb mapeia uma chave composta por comprimento da conta, identificador da conta e identificador CAS keyed para o BlockId fisico. O registro de bloco e a entrada CAS sao confirmados na mesma transacao redb.
+A tabela `omega_cas` no redb mapeia uma chave composta por comprimento da conta, identificador da conta e identificador CAS keyed para o BlockId fisico. O registro de bloco, a entrada CAS e o fingerprint do conjunto CAS sao confirmados na mesma transacao redb. Indices anteriores sem o fingerprint sao migrados na abertura, calculando-o a partir das chaves existentes.
 
-A escrita e serializada no processo para impedir que duas operacoes concorrentes da mesma instancia gravem o mesmo CAS ao mesmo tempo. Uma correspondencia CAS retorna o BlockId existente sem gerar outro ciphertext ou anexar outro registro. Contas distintas possuem namespaces CAS distintos.
+A escrita e serializada no processo para impedir que duas operacoes concorrentes da mesma instancia gravem o mesmo CAS ao mesmo tempo. Uma correspondencia CAS retorna o BlockId existente sem anexar outro registro. Contas distintas possuem namespaces CAS distintos.
+
+A interface de producao de `Storage` nao recebe plaintext nem chave mestra. `put_encrypted_payload` extrai o identificador do cabecalho versionado e persiste o ciphertext opaco. `contains_cas` confirma a existencia no indice redb; `might_contain_cas` oferece somente a consulta probabilistica. Os caminhos que recebem plaintext e chave mestra existem apenas nos testes.
 
 ### Chunking incremental
 
 O algoritmo FastCDC (perfil v2020) divide o arquivo em chunks content-defined. Os limites padrao sao 64 KiB minimo, 256 KiB medio e 1 MiB maximo. Os parametros devem permanecer estaveis entre edicoes do mesmo arquivo para maximizar a reutilizacao.
 
-`Storage::put_file` e um adaptador de `Storage::put_reader`. O caminho de leitor usa `fastcdc::v2020::StreamCDC`, mantendo somente o buffer do chunk atual (limitado por `max_size`) em memoria; cada chunk e cifrado, deduplicado e persistido antes da leitura do proximo. O retorno contem offset, tamanho e BlockId. Chunks inalterados sao reutilizados; somente chunks novos sao cifrados e anexados. Manifestos de arquivo e commits atomicos pertencem a Fase 3.
+No cliente, `SessaoChunking` recebe fragmentos de `File.stream()` em chamadas sucessivas. O algoritmo FastCDC v2020 retém somente uma janela limitada a duas vezes `max_size` e emite pares offset/tamanho quando os limites ficam estaveis. O cliente le cada `File.slice()`, deriva o identificador CAS com `identificador_cas`, consulta o armazenamento e chama `cifrar_chunk` apenas quando o chunk esta ausente. Assim, o arquivo inteiro nao precisa ser carregado na memoria e edicoes reutilizam os chunks inalterados. `Storage::put_file` e `Storage::put_reader` permanecem como auxiliares exclusivos dos testes. Manifestos de arquivo e commits atomicos pertencem a Fase 3.
 
 ### Bloom Filter
 
 O Bloom Filter e um indice probabilistico auxiliar sobre as chaves CAS:
 
-- `bloom.bin` persiste versao, dimensao, quantidade de hashes, quantidade de itens, fingerprint do conjunto CAS, bits e checksum BLAKE3.
+- `bloom.bin` versao 2 persiste dimensao, quantidade de hashes, quantidade de itens, fingerprint do conjunto CAS, bits e checksum BLAKE3. Versoes antigas sao descartadas e reconstruidas.
 - A persistencia usa arquivo temporario, sincronizacao e renomeacao.
 - O redb mantem um fingerprint incremental do conjunto CAS na mesma transacao que grava cada entrada. Na inicializacao, o filtro so e aceito quando contagem e fingerprint correspondem ao indice autoritativo; divergencia, checksum invalido, formato invalido ou arquivo ausente provoca reconstrucao.
 - A consulta positiva e sempre confirmada no indice CAS. Falso positivo nunca significa que o chunk existe.
@@ -88,9 +90,9 @@ O Bloom Filter e um indice probabilistico auxiliar sobre as chaves CAS:
 
 ### Interface WebAssembly
 
-O cliente WASM expoe derivacao do identificador CAS, cifragem e decifragem autenticada. `SessaoChunking` recebe fragmentos de `File.stream()` em chamadas sucessivas e devolve somente limites estaveis; o buffer interno e limitado a duas vezes `max_size`. O cliente usa os offsets para obter cada `File.slice()` e chama `cifrar_chunk` antes do envio. A chave mestra e passada pelo chamador e nao e armazenada no modulo.
+O cliente WASM expoe `identificador_cas`, cifragem e decifragem autenticada. `SessaoChunking` recebe fragmentos de `File.stream()` em chamadas sucessivas e devolve somente limites estaveis; o buffer interno e limitado a duas vezes `max_size`. O cliente usa os offsets para obter cada `File.slice()`, consulta `contains_cas` e chama `cifrar_chunk` antes do envio somente quando o chunk esta ausente. A chave mestra e passada pelo chamador e nao e armazenada no modulo.
 
-O armazenamento oferece `put_encrypted_payload`, que recebe o payload ja cifrado pelo WASM, extrai o identificador CAS do cabecalho e persiste os bytes opacos sem receber a chave mestra nem o plaintext. A autenticacao AEAD e validada pelo cliente na decifragem. `put_encrypted_chunk` permanece como caminho interno/conveniente para clientes que fornecem plaintext diretamente.
+O armazenamento oferece `put_encrypted_payload`, que recebe o payload ja cifrado pelo WASM, extrai o identificador CAS do cabecalho e persiste os bytes opacos sem receber a chave mestra nem o plaintext. O Data Plane nao possui API de producao que aceite plaintext ou chave mestra. A autenticacao AEAD e validada pelo cliente na decifragem.
 
 ## Consistencia de escrita
 
@@ -99,7 +101,7 @@ A ordem de persistencia de um bloco e:
 1. Construir o registro com identificador UUID e checksum BLAKE3.
 2. Anexar o registro ao segmento ativo.
 3. Executar `sync_data` no packfile.
-4. Inserir a localizacao no indice e, quando aplicavel, a chave CAS na mesma transacao redb.
+4. Inserir a localizacao no indice, a chave CAS e atualizar o fingerprint autoritativo na mesma transacao redb.
 5. Confirmar a transacao redb.
 6. Atualizar o Bloom Filter em memoria, incluindo o fingerprint; a persistencia ocorre em `flush` ou ao descartar o armazenamento.
 

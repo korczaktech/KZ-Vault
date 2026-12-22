@@ -8,7 +8,7 @@ O Omega e implementado em Rust. Esta pasta contem o motor, o servidor, a frontei
 
 - Fase 0: fundacao estrutural concluida e validada.
 - Fase 1: 100% concluida (20% do motor funcional); Packfiles append-only, rotacao validada por limite real, segmentos imutaveis apos reinicializacao, indice redb, persistencia, leitura e validacao de integridade.
-- Fase 2: 100% concluida (40% acumulado); BLAKE3 keyed vinculado a conta, ChaCha20-Poly1305, CAS criptograficamente isolado, FastCDC incremental e Bloom Filter persistente/reconstruivel.
+- Fase 2: 100% concluida (40% acumulado); BLAKE3 keyed por conta, ChaCha20-Poly1305 no cliente WASM, persistencia exclusiva de payload cifrado, CAS isolado com probe exato, FastCDC incremental com buffer limitado e Bloom Filter v2 persistente com fingerprint e migracao.
 - Fases 3 a 5: ainda nao implementadas.
 
 ## Estrutura
@@ -29,4 +29,4 @@ cargo test --workspace
 cargo check -p omega-wasm --target wasm32-unknown-unknown
 ```
 
-O motor local ainda nao expoe endpoints HTTP; o protocolo pertence a Fase 3.
+O armazenamento de producao recebe somente payloads ja cifrados e nao recebe a chave mestra nem o plaintext. O motor local ainda nao expoe endpoints HTTP; o protocolo pertence a Fase 3.
