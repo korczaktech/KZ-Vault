@@ -15,7 +15,8 @@ use crate::{AccountId, BlockId};
 pub struct StorageConfig {
     /// Tamanho maximo desejado para cada segmento, em bytes.
     pub max_segment_size: u64,
-    /// Tamanho maximo aceito para um bloco, em bytes.
+    /// Tamanho maximo aceito para o conteudo original de um chunk, em bytes.
+    /// O formato cifrado pode acrescentar 49 bytes de cabecalho e tag AEAD.
     pub max_block_size: u64,
 }
 
@@ -147,6 +148,7 @@ impl Storage {
     /// # Errors
     ///
     /// Retorna erro para limites invalidos, falhas de disco ou falhas no indice.
+    #[cfg(test)]
     pub(crate) fn put(&self, account: &AccountId, payload: &[u8]) -> Result<BlockId, StorageError> {
         let _guard = self
             .write_lock
