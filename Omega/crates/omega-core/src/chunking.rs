@@ -39,12 +39,12 @@ pub fn split_content(content: &[u8], config: ChunkingConfig) -> Result<Vec<Chunk
     if content.is_empty() {
         return Ok(Vec::new());
     }
-    let chunker = fastcdc::v2020::FastCDC::new(
-        content,
-        config.min_size,
-        config.average_size,
-        config.max_size,
-    );
+    let min_size = u32::try_from(config.min_size).map_err(|_| "tamanho minimo excede u32")?;
+    let average_size =
+        u32::try_from(config.average_size).map_err(|_| "tamanho medio excede u32")?;
+    let max_size = u32::try_from(config.max_size).map_err(|_| "tamanho maximo excede u32")?;
+    let chunker =
+        fastcdc::v2020::FastCDC::new(content, min_size, average_size, max_size);
     let mut chunks = Vec::new();
     for entry in chunker {
         let end = entry
