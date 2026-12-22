@@ -2003,9 +2003,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resposta_tamanho_incorreto.status(), StatusCode::BAD_REQUEST);
-        let corpo_tamanho_incorreto =
-            to_bytes(resposta_tamanho_incorreto.into_body(), 1024 * 1024).await.unwrap();
-        assert!(String::from_utf8(corpo_tamanho_incorreto.to_vec()).unwrap().contains("comprimento_chunk_invalido"));
+        let corpo_tamanho_incorreto = to_bytes(resposta_tamanho_incorreto.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8(corpo_tamanho_incorreto.to_vec())
+                .unwrap()
+                .contains("comprimento_chunk_invalido")
+        );
 
         let first = request(
             "POST",
