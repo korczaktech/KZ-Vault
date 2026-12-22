@@ -42,7 +42,7 @@ Aceita de 1 a 512 identificadores CAS. O Bloom Filter e usado como filtro inicia
 
 `PUT /api/v1/chunks/{cas_id}` recebe o payload cifrado do WASM como `application/octet-stream`. O Omega extrai o CAS do cabecalho versionado, compara com o CAS da rota e persiste somente ciphertext. A resposta inclui o BlockId fisico.
 
-`GET /api/v1/chunks/{cas_id}` devolve os mesmos bytes cifrados. O cliente continua responsavel por validar a tag AEAD e decifrar.
+`GET /api/v1/chunks/{cas_id}` devolve os mesmos bytes cifrados. O cliente continua responsavel por validar a tag AEAD e decifrar. O servidor nunca recebe a chave mestra da conta.
 
 ## Manifesto e commit
 
