@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::Cursor;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 use crate::bloom::BloomFilter;
 #[cfg(test)]
@@ -90,6 +90,21 @@ impl From<CryptoError> for StorageError {
     }
 }
 
+/// Bloco indexado considerado durante uma verificacao de coleta.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GarbageCollectionBlock {
+    pub account_id: String,
+    pub cas_id: Option<String>,
+    pub segment_id: u64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct IntegrityReport {
+    pub blocks_checked: usize,
+    pub cas_entries_checked: usize,
+    pub orphan_segments_removed: usize,
+}
+
 /// Armazenamento append-only com indice redb, CAS por conta e Bloom Filter.
 pub struct Storage {
     root: PathBuf,
@@ -99,6 +114,7 @@ pub struct Storage {
     bloom: Mutex<BloomFilter>,
     bloom_path: PathBuf,
     write_lock: Mutex<()>,
+    gc_gate: RwLock<()>,
 }
 
 impl Storage {
@@ -134,8 +150,9 @@ impl Storage {
             bloom.persist(&bloom_path)?;
         }
         let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
+        segments.remove_unreferenced(&index.segment_ids()?)?;
 
-        Ok(Self {
+        let storage = Self {
             root,
             config,
             index,
@@ -143,7 +160,10 @@ impl Storage {
             bloom: Mutex::new(bloom),
             bloom_path,
             write_lock: Mutex::new(()),
-        })
+            gc_gate: RwLock::new(()),
+        };
+        storage.verify_integrity()?;
+        Ok(storage)
     }
 
     /// Persiste um bloco sem criptografia.
@@ -156,6 +176,8 @@ impl Storage {
     /// Retorna erro para limites invalidos, falhas de disco ou falhas no indice.
     #[cfg(test)]
     pub(crate) fn put(&self, account: &AccountId, payload: &[u8]) -> Result<BlockId, StorageError> {
+        let _gc_guard = self.gc_gate.read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
         let _guard = self
             .write_lock
             .lock()
@@ -177,6 +199,8 @@ impl Storage {
         account: &AccountId,
         encrypted_payload: &[u8],
     ) -> Result<BlockId, StorageError> {
+        let _gc_guard = self.gc_gate.read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
         let _guard = self
             .write_lock
             .lock()
@@ -213,6 +237,8 @@ impl Storage {
         master_key: &AccountMasterKey,
         plaintext: &[u8],
     ) -> Result<BlockId, StorageError> {
+        let _gc_guard = self.gc_gate.read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
         let _guard = self
             .write_lock
             .lock()
@@ -415,6 +441,111 @@ impl Storage {
         Ok(())
     }
 
+    /// Valida todos os registros indexados e a consistencia do indice CAS.
+    pub fn verify_integrity(&self) -> Result<IntegrityReport, StorageError> {
+        let entries = self.index.block_entries()?;
+        let mut known_blocks = HashMap::new();
+        for (key, _) in &entries {
+            let (account, block_id) = decode_block_key(key)?;
+            known_blocks.insert(*block_id.as_bytes(), account);
+        }
+        let mut blocks_checked = 0;
+        for (key, _) in entries {
+            let (account, block_id) = decode_block_key(&key)?;
+            self.get(&account, block_id)?;
+            blocks_checked += 1;
+        }
+        let cas_entries = self.index.cas_entries()?;
+        for (key, block_id) in &cas_entries {
+            let (account, _) = decode_cas_key(key)?;
+            let Some(block_account) = known_blocks.get(block_id) else {
+                return Err(StorageError::Corrupt("entrada CAS referencia bloco inexistente".to_owned()));
+            };
+            if account != *block_account {
+                return Err(StorageError::Corrupt("entrada CAS atravessa namespace de conta".to_owned()));
+            }
+        }
+        Ok(IntegrityReport {
+            blocks_checked,
+            cas_entries_checked: cas_entries.len(),
+            orphan_segments_removed: 0,
+        })
+    }
+
+    /// Lista registros em segmentos fechados e antigos, para verificacao externa de referencias.
+    pub fn garbage_collection_inventory(
+        &self,
+        minimum_age_seconds: u64,
+    ) -> Result<Vec<GarbageCollectionBlock>, StorageError> {
+        let _gc_guard = self.gc_gate.read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
+        let active = self.segments.lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
+            .active_segment_id();
+        let cas_by_block = self.index.cas_entries()?.into_iter()
+            .map(|(key, block_id)| {
+                let (_, cas_id) = decode_cas_key(&key)?;
+                Ok((block_id, hex::encode(cas_id)))
+            })
+            .collect::<Result<HashMap<_, _>, StorageError>>()?;
+        let now = std::time::SystemTime::now();
+        let mut inventory = Vec::new();
+        for (key, entry) in self.index.block_entries()? {
+            if Some(entry.segment_id) == active {
+                continue;
+            }
+            let path = self.root.join("packs")
+                .join(format!("pack-{:016x}.pack", entry.segment_id));
+            let metadata = fs::metadata(&path)?;
+            let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
+            let age = now.duration_since(modified).unwrap_or_default().as_secs();
+            if age < minimum_age_seconds {
+                continue;
+            }
+            let (account, block_id) = decode_block_key(&key)?;
+            inventory.push(GarbageCollectionBlock {
+                account_id: account.as_str().to_owned(),
+                cas_id: cas_by_block.get(block_id.as_bytes()).cloned(),
+                segment_id: entry.segment_id,
+            });
+        }
+        Ok(inventory)
+    }
+
+    /// Remove segmentos somente depois que a verificacao externa confirmou todos os CAS como orfaos.
+    pub fn collect_unreferenced_segments(
+        &self,
+        segment_ids: &HashSet<u64>,
+    ) -> Result<usize, StorageError> {
+        if segment_ids.is_empty() {
+            return Ok(0);
+        }
+        let _gc_guard = self.gc_gate.write()
+            .map_err(|_| StorageError::Corrupt("trava exclusiva de GC envenenada".to_owned()))?;
+        let _write_guard = self.write_lock.lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+        let active = self.segments.lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
+            .active_segment_id();
+        if active.is_some_and(|id| segment_ids.contains(&id)) {
+            return Err(StorageError::Corrupt("GC tentou remover segmento ativo".to_owned()));
+        }
+        let indexed = self.index.segment_ids()?;
+        if !segment_ids.is_subset(&indexed) {
+            return Err(StorageError::Corrupt("GC recebeu segmento sem inventario indexado".to_owned()));
+        }
+        let removed = self.index.remove_segments(segment_ids)?;
+        let remaining_cas = self.index.cas_keys()?;
+        let rebuilt = BloomFilter::from_keys(&remaining_cas);
+        rebuilt.persist(&self.bloom_path)?;
+        *self.bloom.lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))? = rebuilt;
+        let packs = self.segments.lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?;
+        packs.remove_unreferenced(&self.index.segment_ids()?)?;
+        Ok(removed)
+    }
+
     /// Retorna a quantidade de segmentos de packfile existentes.
     ///
     /// # Errors
@@ -492,6 +623,8 @@ impl Storage {
     }
 
     pub fn get(&self, account: &AccountId, block_id: BlockId) -> Result<Vec<u8>, StorageError> {
+        let _gc_guard = self.gc_gate.read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
         let key = make_index_key(account, block_id);
         let entry = self.index.get(&key)?.ok_or(StorageError::NotFound)?;
         if entry.payload_len > self.config.max_block_size.saturating_add(49) {
@@ -592,6 +725,40 @@ impl Drop for Storage {
             let _ = filter.persist(&self.bloom_path);
         }
     }
+}
+
+fn decode_block_key(key: &[u8]) -> Result<(AccountId, BlockId), StorageError> {
+    if key.len() < 2 + 16 {
+        return Err(StorageError::Corrupt("chave de bloco truncada".to_owned()));
+    }
+    let account_len = usize::from(u16::from_be_bytes([key[0], key[1]]));
+    if key.len() != 2 + account_len + 16 {
+        return Err(StorageError::Corrupt("comprimento da chave de bloco invalido".to_owned()));
+    }
+    let account = std::str::from_utf8(&key[2..2 + account_len])
+        .map_err(|_| StorageError::Corrupt("conta da chave de bloco invalida".to_owned()))?;
+    let account = AccountId::new(account.to_owned())
+        .map_err(|error| StorageError::Corrupt(error.to_owned()))?;
+    let block_id = BlockId::from_bytes(key[2 + account_len..].try_into()
+        .map_err(|_| StorageError::Corrupt("BlockId invalido".to_owned()))?);
+    Ok((account, block_id))
+}
+
+fn decode_cas_key(key: &[u8]) -> Result<(AccountId, [u8; 32]), StorageError> {
+    if key.len() < 2 + 32 {
+        return Err(StorageError::Corrupt("chave CAS truncada".to_owned()));
+    }
+    let account_len = usize::from(u16::from_be_bytes([key[0], key[1]]));
+    if key.len() != 2 + account_len + 32 {
+        return Err(StorageError::Corrupt("comprimento da chave CAS invalido".to_owned()));
+    }
+    let account = std::str::from_utf8(&key[2..2 + account_len])
+        .map_err(|_| StorageError::Corrupt("conta da chave CAS invalida".to_owned()))?;
+    let account = AccountId::new(account.to_owned())
+        .map_err(|error| StorageError::Corrupt(error.to_owned()))?;
+    let cas_id = key[2 + account_len..].try_into()
+        .map_err(|_| StorageError::Corrupt("identificador CAS invalido".to_owned()))?;
+    Ok((account, cas_id))
 }
 
 fn make_index_key(account: &AccountId, block_id: BlockId) -> Vec<u8> {
