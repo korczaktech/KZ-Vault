@@ -45,10 +45,13 @@ struct AppConfig {
 
 impl AppConfig {
     fn from_env() -> Result<Self, String> {
-        let callback_url = std::env::var("ALPHA_CORE_COMMIT_URL")
-            .unwrap_or_else(|_| "https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/commits".to_owned());
-        let introspection_url = std::env::var("ALPHA_CORE_INTROSPECTION_URL")
-            .unwrap_or_else(|_| "https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect".to_owned());
+        let callback_url = std::env::var("ALPHA_CORE_COMMIT_URL").unwrap_or_else(|_| {
+            "https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/commits".to_owned()
+        });
+        let introspection_url =
+            std::env::var("ALPHA_CORE_INTROSPECTION_URL").unwrap_or_else(|_| {
+                "https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect".to_owned()
+            });
         if !callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1") {
             return Err(
                 "ALPHA_CORE_COMMIT_URL deve usar HTTPS (HTTP somente para loopback)".to_owned(),
