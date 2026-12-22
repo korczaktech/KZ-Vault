@@ -183,7 +183,9 @@ impl Storage {
     /// Retorna erro para limites invalidos, falhas de disco ou falhas no indice.
     #[cfg(test)]
     pub(crate) fn put(&self, account: &AccountId, payload: &[u8]) -> Result<BlockId, StorageError> {
-        let _gc_guard = self.gc_gate.read()
+        let _gc_guard = self
+            .gc_gate
+            .read()
             .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
         let _guard = self
             .write_lock
@@ -466,10 +468,14 @@ impl Storage {
         for (key, block_id) in &cas_entries {
             let (account, _) = decode_cas_key(key)?;
             let Some(block_account) = known_blocks.get(block_id) else {
-                return Err(StorageError::Corrupt("entrada CAS referencia bloco inexistente".to_owned()));
+                return Err(StorageError::Corrupt(
+                    "entrada CAS referencia bloco inexistente".to_owned(),
+                ));
             };
             if account.as_str() != block_account.as_str() {
-                return Err(StorageError::Corrupt("entrada CAS atravessa namespace de conta".to_owned()));
+                return Err(StorageError::Corrupt(
+                    "entrada CAS atravessa namespace de conta".to_owned(),
+                ));
             }
         }
         Ok(IntegrityReport {
@@ -487,10 +493,15 @@ impl Storage {
     ) -> Result<Vec<GarbageCollectionBlock>, StorageError> {
         let _gc_guard = self.gc_gate.read()
             .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
-        let active = self.segments.lock()
+        let active = self
+            .segments
+            .lock()
             .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
             .active_segment_id();
-        let cas_by_block = self.index.cas_entries()?.into_iter()
+        let cas_by_block = self
+            .index
+            .cas_entries()?
+            .into_iter()
             .map(|(key, block_id)| {
                 let (_, cas_id) = decode_cas_key(&key)?;
                 Ok((block_id, hex::encode(cas_id)))
@@ -502,7 +513,9 @@ impl Storage {
             if Some(entry.segment_id) == active {
                 continue;
             }
-            let path = self.root.join("packs")
+            let path = self
+                .root
+                .join("packs")
                 .join(format!("pack-{:016x}.pack", entry.segment_id));
             let metadata = fs::metadata(&path)?;
             let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
@@ -529,15 +542,21 @@ impl Storage {
         if segment_ids.is_empty() {
             return Ok(0);
         }
-        let _gc_guard = self.gc_gate.write()
+        let _gc_guard = self
+            .gc_gate
+            .write()
             .map_err(|_| StorageError::Corrupt("trava exclusiva de GC envenenada".to_owned()))?;
-        let _write_guard = self.write_lock.lock()
+        let _write_guard = self
+            .write_lock
+            .lock()
             .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
         let active = self.segments.lock()
             .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
             .active_segment_id();
         if active.is_some_and(|id| segment_ids.contains(&id)) {
-            return Err(StorageError::Corrupt("GC tentou remover segmento ativo".to_owned()));
+            return Err(StorageError::Corrupt(
+                "GC tentou remover segmento ativo".to_owned(),
+            ));
         }
         let entries = self.index.block_entries()?;
         let cas_by_block = self.index.cas_entries()?.into_iter()
@@ -554,24 +573,34 @@ impl Storage {
             found_segments.insert(entry.segment_id);
             let (account, block_id) = decode_block_key(key)?;
             let Some((cas_account, cas_id)) = cas_by_block.get(block_id.as_bytes()) else {
-                return Err(StorageError::Corrupt("GC recusou bloco sem identificador CAS".to_owned()));
+                return Err(StorageError::Corrupt(
+                    "GC recusou bloco sem identificador CAS".to_owned(),
+                ));
             };
             if cas_account != account.as_str()
                 || !verified_orphans.contains(&(account.as_str().to_owned(), cas_id.clone()))
             {
-                return Err(StorageError::Corrupt("GC recusou segmento sem confirmacao de orfandade".to_owned()));
+                return Err(StorageError::Corrupt(
+                    "GC recusou segmento sem confirmacao de orfandade".to_owned(),
+                ));
             }
         }
         if found_segments != segment_ids.clone() {
-            return Err(StorageError::Corrupt("GC recebeu segmento sem inventario completo".to_owned()));
+            return Err(StorageError::Corrupt(
+                "GC recebeu segmento sem inventario completo".to_owned(),
+            ));
         }
         let removed = self.index.remove_segments(segment_ids)?;
         let remaining_cas = self.index.cas_keys()?;
         let rebuilt = BloomFilter::from_keys(&remaining_cas);
         rebuilt.persist(&self.bloom_path)?;
-        *self.bloom.lock()
+        *self
+            .bloom
+            .lock()
             .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))? = rebuilt;
-        let packs = self.segments.lock()
+        let packs = self
+            .segments
+            .lock()
             .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?;
         packs.remove_unreferenced(&self.index.segment_ids()?)?;
         Ok(removed)
@@ -764,14 +793,19 @@ fn decode_block_key(key: &[u8]) -> Result<(AccountId, BlockId), StorageError> {
     }
     let account_len = usize::from(u16::from_be_bytes([key[0], key[1]]));
     if key.len() != 2 + account_len + 16 {
-        return Err(StorageError::Corrupt("comprimento da chave de bloco invalido".to_owned()));
+        return Err(StorageError::Corrupt(
+            "comprimento da chave de bloco invalido".to_owned(),
+        ));
     }
     let account = std::str::from_utf8(&key[2..2 + account_len])
         .map_err(|_| StorageError::Corrupt("conta da chave de bloco invalida".to_owned()))?;
     let account = AccountId::new(account.to_owned())
         .map_err(|error| StorageError::Corrupt(error.to_owned()))?;
-    let block_id = BlockId::from_bytes(key[2 + account_len..].try_into()
-        .map_err(|_| StorageError::Corrupt("BlockId invalido".to_owned()))?);
+    let block_id = BlockId::from_bytes(
+        key[2 + account_len..]
+            .try_into()
+            .map_err(|_| StorageError::Corrupt("BlockId invalido".to_owned()))?,
+    );
     Ok((account, block_id))
 }
 
@@ -781,13 +815,16 @@ fn decode_cas_key(key: &[u8]) -> Result<(AccountId, [u8; 32]), StorageError> {
     }
     let account_len = usize::from(u16::from_be_bytes([key[0], key[1]]));
     if key.len() != 2 + account_len + 32 {
-        return Err(StorageError::Corrupt("comprimento da chave CAS invalido".to_owned()));
+        return Err(StorageError::Corrupt(
+            "comprimento da chave CAS invalido".to_owned(),
+        ));
     }
     let account = std::str::from_utf8(&key[2..2 + account_len])
         .map_err(|_| StorageError::Corrupt("conta da chave CAS invalida".to_owned()))?;
     let account = AccountId::new(account.to_owned())
         .map_err(|error| StorageError::Corrupt(error.to_owned()))?;
-    let cas_id = key[2 + account_len..].try_into()
+    let cas_id = key[2 + account_len..]
+        .try_into()
         .map_err(|_| StorageError::Corrupt("identificador CAS invalido".to_owned()))?;
     Ok((account, cas_id))
 }
@@ -1524,12 +1561,21 @@ mod tests {
         let segment = inventory[0].segment_id;
         let mut segments = HashSet::new();
         segments.insert(segment);
-        assert!(storage.collect_unreferenced_segments(&segments, &HashSet::new()).is_err());
+        assert!(
+            storage
+                .collect_unreferenced_segments(&segments, &HashSet::new())
+                .is_err()
+        );
         assert!(storage.contains_cas(&account, &identifier).unwrap());
 
         let mut verified = HashSet::new();
         verified.insert((account.as_str().to_owned(), hex::encode(identifier)));
-        assert_eq!(storage.collect_unreferenced_segments(&segments, &verified).unwrap(), 1);
+        assert_eq!(
+            storage
+                .collect_unreferenced_segments(&segments, &verified)
+                .unwrap(),
+            1
+        );
         assert!(!storage.contains_cas(&account, &identifier).unwrap());
         assert_eq!(storage.segment_count().unwrap(), 0);
         assert_eq!(storage.verify_integrity().unwrap().blocks_checked, 0);
@@ -1569,10 +1615,15 @@ mod tests {
         let identifier = encrypted_content_id(&encrypted).unwrap();
         {
             let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
-            storage.put_encrypted_payload(&account(), &encrypted).unwrap();
+            storage
+                .put_encrypted_payload(&account(), &encrypted)
+                .unwrap();
         }
         let tamanho_indexado = fs::metadata(&pack_path).unwrap().len();
-        let mut file = fs::OpenOptions::new().append(true).open(&pack_path).unwrap();
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&pack_path)
+            .unwrap();
         use std::io::Write;
         file.write_all(b"cauda parcial de crash").unwrap();
         file.sync_all().unwrap();
@@ -1591,10 +1642,12 @@ mod tests {
         let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
         {
             let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
-            storage.put_encrypted_payload(
-                &account(),
-                &encrypt_chunk(&account(), &master_key(), b"integridade").unwrap(),
-            ).unwrap();
+            storage
+                .put_encrypted_payload(
+                    &account(),
+                    &encrypt_chunk(&account(), &master_key(), b"integridade").unwrap(),
+                )
+                .unwrap();
         }
         let mut bytes = fs::read(&pack_path).unwrap();
         let last = bytes.len() - 1;
