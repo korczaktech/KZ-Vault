@@ -476,7 +476,10 @@ impl LeaseStore {
 
     fn release(&self, account: &str, lease_id: &str) -> Result<bool, String> {
         Uuid::parse_str(lease_id).map_err(|_| "identificador de lease invalido".to_owned())?;
-        let _guard = self.lock.lock().map_err(|_| "trava de leases indisponivel".to_owned())?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "trava de leases indisponivel".to_owned())?;
         let path = self.path_for(lease_id);
         if !path.exists() {
             return Ok(false);
@@ -493,7 +496,10 @@ impl LeaseStore {
     }
 
     fn active_pairs(&self) -> Result<HashSet<(String, String)>, String> {
-        let _guard = self.lock.lock().map_err(|_| "trava de leases indisponivel".to_owned())?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "trava de leases indisponivel".to_owned())?;
         let now = unix_now();
         let mut active = HashSet::new();
         for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
@@ -517,13 +523,20 @@ impl LeaseStore {
     }
 
     fn remove_expired(&self) -> Result<usize, String> {
-        let _guard = self.lock.lock().map_err(|_| "trava de leases indisponivel".to_owned())?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "trava de leases indisponivel".to_owned())?;
         let now = unix_now();
         let mut removed = 0;
         for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
-            if !entry.file_type().map_err(|error| error.to_string())?.is_file()
-                || entry.path().extension().and_then(|value| value.to_str()) != Some("json") {
+            if !entry
+                .file_type()
+                .map_err(|error| error.to_string())?
+                .is_file()
+                || entry.path().extension().and_then(|value| value.to_str()) != Some("json")
+            {
                 continue;
             }
             let lease: LeaseRecord = read_json(&entry.path()).map_err(|error| error.to_string())?;
@@ -533,7 +546,8 @@ impl LeaseStore {
             }
         }
         if removed > 0 {
-            File::open(&self.root).and_then(|directory| directory.sync_all())
+            File::open(&self.root)
+                .and_then(|directory| directory.sync_all())
                 .map_err(|error| error.to_string())?;
         }
         Ok(removed)
@@ -2605,7 +2619,8 @@ mod tests {
                 b"{}".to_vec(),
                 "application/json",
             ))
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(release.status(), StatusCode::OK);
         assert!(
             !state
