@@ -156,18 +156,20 @@ impl SegmentManager {
             let mut expected_end = 0_u64;
             for (offset, length) in records {
                 if offset != expected_end {
-                    return Err(io::Error::other(
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
                         "lacuna ou sobreposicao no indice do packfile",
                     ));
                 }
                 expected_end = expected_end
                     .checked_add(length)
-                    .ok_or_else(|| io::Error::other("limites do packfile excedidos"))?;
+                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "limites do packfile excedidos"))?;
             }
             let file = OpenOptions::new().write(true).open(entry.path())?;
             let actual_length = file.metadata()?.len();
             if actual_length < expected_end {
-                return Err(io::Error::other(
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
                     "packfile truncado abaixo do ultimo registro indexado",
                 ));
             }
