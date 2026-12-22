@@ -695,6 +695,29 @@ mod tests {
     }
 
     #[test]
+    fn rejeita_segmento_truncado_antes_de_ler_o_payload() {
+        use std::fs::OpenOptions;
+
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let block_id = storage.put(&account(), b"conteudo persistido").expect("bloco");
+        drop(storage);
+
+        let path = directory.path().join("packs/pack-0000000000000001.pack");
+        let file = OpenOptions::new().write(true).open(path).expect("packfile");
+        file.set_len(20).expect("segmento truncado");
+        file.sync_all().expect("truncamento sincronizado");
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento reaberto");
+        assert!(matches!(
+            reopened.get(&account(), block_id),
+            Err(StorageError::Corrupt(_))
+        ));
+    }
+
+    #[test]
     fn rejeita_configuracao_com_limite_zero() {
         let directory = tempdir().expect("diretorio temporario");
         assert!(
