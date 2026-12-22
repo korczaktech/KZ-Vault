@@ -119,6 +119,8 @@ struct Claims {
     key_id: String,
     #[serde(rename = "permissoes")]
     permissions: Vec<String>,
+    #[serde(rename = "exp")]
+    expires_at: u64,
 }
 
 #[derive(Clone)]
