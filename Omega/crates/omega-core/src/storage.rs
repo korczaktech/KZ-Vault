@@ -147,7 +147,8 @@ impl Storage {
         let index = PersistentIndex::open(&index_path)?;
         let bloom_path = root.join("bloom.bin");
         let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
-        if !index_existed {
+        let index_needs_rebuild = !index_existed || index.block_entries()?.is_empty();
+        if index_needs_rebuild {
             rebuild_index_from_packfiles(&root.join("packs"), &index, config.max_block_size)?;
         }
         let recovered_orphan_segments = segments.remove_unreferenced(&index.segment_ids()?)?;
@@ -1037,6 +1038,7 @@ mod tests {
 
     use super::{Storage, StorageConfig, StorageError};
     use crate::crypto::encrypted_content_id;
+    use crate::index::PersistentIndex;
     use crate::{
         AccountId, AccountMasterKey, ChunkingConfig, CryptoError, decrypt_chunk, encrypt_chunk,
     };
@@ -1376,6 +1378,27 @@ mod tests {
                 .len(),
             tamanho_segmento
         );
+    }
+
+    #[test]
+    fn reconstrui_indice_redb_vazio_apos_crash_durante_recuperacao() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        let account = account();
+        let encrypted = encrypt_chunk(&account, &master, b"recuperacao apos crash").unwrap();
+        let identifier = encrypted_content_id(&encrypted).unwrap();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        }
+
+        fs::remove_file(directory.path().join("index.redb")).unwrap();
+        drop(PersistentIndex::open(&directory.path().join("index.redb")).unwrap());
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("indice vazio reconstruido a partir dos packfiles");
+        assert!(reopened.contains_cas(&account, &identifier).unwrap());
+        assert_eq!(reopened.get_by_cas(&account, &identifier).unwrap(), encrypted);
     }
 
     #[test]
