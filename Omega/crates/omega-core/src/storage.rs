@@ -1502,6 +1502,78 @@ mod tests {
     }
 
     #[test]
+    fn gc_remove_segmento_somente_apos_prova_de_orfandade() {
+        let directory = tempdir().expect("diretorio temporario");
+        let account = account();
+        let identifier;
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            let encrypted = encrypt_chunk(&account, &master_key(), b"bloco para GC").unwrap();
+            identifier = encrypted_content_id(&encrypted).unwrap();
+            storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        }
+        let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        let inventory = storage.garbage_collection_inventory(0).unwrap();
+        assert_eq!(inventory.len(), 1);
+        let segment = inventory[0].segment_id;
+        let mut segments = HashSet::new();
+        segments.insert(segment);
+        assert!(storage.collect_unreferenced_segments(&segments, &HashSet::new()).is_err());
+        assert!(storage.contains_cas(&account, &identifier).unwrap());
+
+        let mut verified = HashSet::new();
+        verified.insert((account.as_str().to_owned(), hex::encode(identifier)));
+        assert_eq!(storage.collect_unreferenced_segments(&segments, &verified).unwrap(), 1);
+        assert!(!storage.contains_cas(&account, &identifier).unwrap());
+        assert_eq!(storage.segment_count().unwrap(), 0);
+        assert_eq!(storage.verify_integrity().unwrap().blocks_checked, 0);
+    }
+
+    #[test]
+    fn recupera_segmento_sem_indice_depois_de_interrupcao_do_gc() {
+        let directory = tempdir().expect("diretorio temporario");
+        let account = account();
+        let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            let encrypted = encrypt_chunk(&account, &master_key(), b"registro removido").unwrap();
+            storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        }
+        assert!(pack_path.exists());
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            let mut segments = HashSet::new();
+            segments.insert(1);
+            storage.index.remove_segments(&segments).unwrap();
+        }
+        assert!(pack_path.exists());
+
+        let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        let report = recovered.verify_integrity().unwrap();
+        assert_eq!(report.blocks_checked, 0);
+        assert_eq!(report.orphan_segments_removed, 1);
+        assert!(!pack_path.exists());
+    }
+
+    #[test]
+    fn falha_fechada_quando_integridade_do_packfile_e_corrompida() {
+        let directory = tempdir().expect("diretorio temporario");
+        let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            storage.put_encrypted_payload(
+                &account(),
+                &encrypt_chunk(&account(), &master_key(), b"integridade").unwrap(),
+            ).unwrap();
+        }
+        let mut bytes = fs::read(&pack_path).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x80;
+        fs::write(&pack_path, bytes).unwrap();
+        assert!(Storage::open(directory.path(), StorageConfig::default()).is_err());
+    }
+
+    #[test]
     fn chave_mestra_invalida_e_rejeitada() {
         assert!(AccountMasterKey::from_slice(&[1_u8; 31]).is_err());
     }
