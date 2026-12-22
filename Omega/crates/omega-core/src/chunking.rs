@@ -43,8 +43,7 @@ pub fn split_content(content: &[u8], config: ChunkingConfig) -> Result<Vec<Chunk
     let average_size =
         u32::try_from(config.average_size).map_err(|_| "tamanho medio excede u32")?;
     let max_size = u32::try_from(config.max_size).map_err(|_| "tamanho maximo excede u32")?;
-    let chunker =
-        fastcdc::v2020::FastCDC::new(content, min_size, average_size, max_size);
+    let chunker = fastcdc::v2020::FastCDC::new(content, min_size, average_size, max_size);
     let mut chunks = Vec::new();
     for entry in chunker {
         let end = entry
