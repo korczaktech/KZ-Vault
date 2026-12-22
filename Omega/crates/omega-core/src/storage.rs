@@ -1,16 +1,16 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
 #[cfg(test)]
 use std::io::Cursor;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::bloom::BloomFilter;
 #[cfg(test)]
 use crate::chunking::{ChunkingConfig, stream_content};
-use crate::crypto::{CryptoError, encrypted_content_id};
 #[cfg(test)]
 use crate::crypto::{AccountMasterKey, content_id, decrypt_chunk, encrypt_chunk};
+use crate::crypto::{CryptoError, encrypted_content_id};
 use crate::index::{IndexEntry, PersistentIndex};
 use crate::packfile::{RECORD_HEADER_SIZE, RECORD_MAGIC, RECORD_VERSION, SegmentManager};
 use crate::{AccountId, BlockId};
@@ -966,8 +966,16 @@ mod tests {
         let plaintext = b"cifrado no cliente";
         let encrypted = encrypt_chunk(&account(), &master, plaintext).expect("cifragem no cliente");
         let identifier = crate::crypto::encrypted_content_id(&encrypted).expect("CAS do cliente");
-        assert!(!storage.contains_cas(&account(), &identifier).expect("probe inicial"));
-        assert!(!storage.might_contain_cas(&account(), &identifier).expect("Bloom inicial"));
+        assert!(
+            !storage
+                .contains_cas(&account(), &identifier)
+                .expect("probe inicial")
+        );
+        assert!(
+            !storage
+                .might_contain_cas(&account(), &identifier)
+                .expect("Bloom inicial")
+        );
 
         let first = storage
             .put_encrypted_payload(&account(), &encrypted)
@@ -977,8 +985,16 @@ mod tests {
             .expect("CAS reutilizado");
 
         assert_eq!(first, second);
-        assert!(storage.contains_cas(&account(), &identifier).expect("probe exato"));
-        assert!(storage.might_contain_cas(&account(), &identifier).expect("Bloom positivo"));
+        assert!(
+            storage
+                .contains_cas(&account(), &identifier)
+                .expect("probe exato")
+        );
+        assert!(
+            storage
+                .might_contain_cas(&account(), &identifier)
+                .expect("Bloom positivo")
+        );
         assert_eq!(
             storage.get(&account(), first).expect("payload bruto"),
             encrypted
