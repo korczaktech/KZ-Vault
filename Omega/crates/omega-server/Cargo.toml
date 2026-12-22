@@ -23,6 +23,7 @@ uuid = { version = "1", features = ["v4"] }
 jsonwebtoken = "9"
 tempfile = "3.19"
 tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors"] }
 
 [lints]
 workspace = true
