@@ -161,7 +161,7 @@ impl Storage {
                 if error.kind() == std::io::ErrorKind::InvalidData {
                     StorageError::Corrupt(error.to_string())
                 } else {
-                    StorageError::Io(error.to_string())
+                    StorageError::Io(error)
                 }
             })?;
 
