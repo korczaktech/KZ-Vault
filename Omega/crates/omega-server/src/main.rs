@@ -19,6 +19,7 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+#[cfg(test)]
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use omega_core::{AccountId, Storage, StorageConfig, StorageError, encrypted_content_id};
 use reqwest::Client;
@@ -30,9 +31,7 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 struct AppConfig {
-    jwt_secret: Vec<u8>,
-    jwt_issuer: String,
-    jwt_audience: String,
+    introspection_url: String,
     callback_url: String,
     callback_token: String,
     callback_application: String,
@@ -46,13 +45,10 @@ struct AppConfig {
 
 impl AppConfig {
     fn from_env() -> Result<Self, String> {
-        let jwt_secret = std::env::var("OMEGA_JWT_SECRET")
-            .map_err(|_| "OMEGA_JWT_SECRET nao configurado".to_owned())?;
-        if jwt_secret.len() < 32 {
-            return Err("OMEGA_JWT_SECRET deve possuir ao menos 32 bytes".to_owned());
-        }
         let callback_url = std::env::var("ALPHA_CORE_COMMIT_URL")
-            .map_err(|_| "ALPHA_CORE_COMMIT_URL nao configurado".to_owned())?;
+            .unwrap_or_else(|_| "https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/commits".to_owned());
+        let introspection_url = std::env::var("ALPHA_CORE_INTROSPECTION_URL")
+            .unwrap_or_else(|_| "https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect".to_owned());
         if !callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1") {
             return Err(
                 "ALPHA_CORE_COMMIT_URL deve usar HTTPS (HTTP somente para loopback)".to_owned(),
@@ -103,6 +99,7 @@ impl AppConfig {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Deserialize)]
 struct Claims {
     #[serde(rename = "sub")]
@@ -118,6 +115,30 @@ struct Claims {
 #[derive(Clone)]
 struct AuthenticatedAccount {
     account: String,
+    application: String,
+    key_id: String,
+    permissions: Vec<String>,
+}
+
+#[derive(Clone)]
+struct CachedIdentity {
+    identity: AuthenticatedAccount,
+    expires_at: u64,
+}
+
+#[derive(Deserialize)]
+struct IntrospectionResponse {
+    valido: bool,
+    sujeito: String,
+    aplicativo: String,
+    identificador_chave: String,
+    permissoes: Vec<String>,
+    expira_em: u64,
+}
+
+enum IntrospectionError {
+    Rejected,
+    Unavailable(String),
 }
 
 #[derive(Clone)]
@@ -128,6 +149,7 @@ struct AppState {
     http: Client,
     in_flight: Arc<Mutex<HashSet<String>>>,
     nonces: Arc<Mutex<HashMap<String, u64>>>,
+    token_cache: Arc<Mutex<HashMap<String, CachedIdentity>>>,
 }
 
 impl AppState {
@@ -150,6 +172,7 @@ impl AppState {
             http,
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             nonces: Arc::new(Mutex::new(HashMap::new())),
+            token_cache: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 }
@@ -1169,9 +1192,13 @@ mod tests {
 
     fn test_state(directory: &Path) -> AppState {
         let config = AppConfig {
+            #[cfg(test)]
             jwt_secret: b"segredo-de-teste-com-mais-de-32-bytes".to_vec(),
+            #[cfg(test)]
             jwt_issuer: "korczaktech".to_owned(),
+            #[cfg(test)]
             jwt_audience: "alpha-core".to_owned(),
+            introspection_url: String::new(),
             callback_url: String::new(),
             callback_token: String::new(),
             callback_application: "vault".to_owned(),
