@@ -96,7 +96,9 @@ fn assinar_conteudo(dados: DadosAssinatura<'_>) -> Result<String, String> {
     let canonico = if let Some(chave_idempotencia) = idempotency_key {
         if chave_idempotencia.len() < 16
             || chave_idempotencia.len() > 128
-            || !chave_idempotencia.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            || !chave_idempotencia
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         {
             return Err("Idempotency-Key invalida".to_owned());
         }
@@ -159,7 +161,6 @@ pub fn assinar_requisicao(
     };
     serde_wasm_bindgen::to_value(&cabecalhos).map_err(|error| JsValue::from_str(&error.to_string()))
 }
-
 
 #[allow(clippy::too_many_arguments)]
 #[wasm_bindgen]
