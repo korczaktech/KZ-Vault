@@ -318,3 +318,33 @@ fn decode_entry(value: &[u8]) -> Result<IndexEntry, StorageError> {
         checksum,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use tempfile::tempdir;
+
+    use super::{BLOCKS, CAS, Database, PersistentIndex};
+
+    #[test]
+    fn migra_indice_cas_legado_sem_fingerprint() {
+        let directory = tempdir().expect("diretorio temporario");
+        let path = directory.path().join("index.redb");
+        let legacy_key = b"cas-legado";
+        {
+            let database = Database::create(&path).expect("indice legado criado");
+            let transaction = database.begin_write().expect("transacao iniciada");
+            {
+                let mut cas = transaction.open_table(CAS).expect("tabela CAS");
+                cas.insert(legacy_key.as_slice(), &[0x11_u8; 16][..])
+                    .expect("chave CAS legada");
+                transaction.open_table(BLOCKS).expect("tabela de blocos");
+            }
+            transaction.commit().expect("indice legado persistido");
+        }
+
+        let index = PersistentIndex::open(&path).expect("indice migrado");
+        let expected = *blake3::hash(legacy_key).as_bytes();
+        assert_eq!(index.cas_fingerprint().expect("fingerprint"), expected);
+        assert_eq!(index.cas_count().expect("contagem CAS"), 1);
+    }
+}
