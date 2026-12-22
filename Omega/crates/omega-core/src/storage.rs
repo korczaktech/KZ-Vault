@@ -1562,6 +1562,30 @@ mod tests {
     }
 
     #[test]
+    fn recupera_cauda_nao_indexada_apos_interrupcao_de_escrita() {
+        let directory = tempdir().expect("diretorio temporario");
+        let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
+        let encrypted = encrypt_chunk(&account(), &master_key(), b"registro valido").unwrap();
+        let identifier = encrypted_content_id(&encrypted).unwrap();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            storage.put_encrypted_payload(&account(), &encrypted).unwrap();
+        }
+        let tamanho_indexado = fs::metadata(&pack_path).unwrap().len();
+        let mut file = fs::OpenOptions::new().append(true).open(&pack_path).unwrap();
+        use std::io::Write;
+        file.write_all(b"cauda parcial de crash").unwrap();
+        file.sync_all().unwrap();
+        assert!(fs::metadata(&pack_path).unwrap().len() > tamanho_indexado);
+
+        let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        let report = recovered.verify_integrity().unwrap();
+        assert_eq!(report.orphan_tail_segments_recovered, 1);
+        assert_eq!(fs::metadata(&pack_path).unwrap().len(), tamanho_indexado);
+        assert!(recovered.contains_cas(&account(), &identifier).unwrap());
+    }
+
+    #[test]
     fn falha_fechada_quando_integridade_do_packfile_e_corrompida() {
         let directory = tempdir().expect("diretorio temporario");
         let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
