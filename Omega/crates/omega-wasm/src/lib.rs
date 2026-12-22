@@ -71,6 +71,7 @@ pub struct SessaoChunking {
     buffer: Vec<u8>,
     offset_base: u64,
     config: ChunkingConfig,
+    finalizado: bool,
 }
 
 #[wasm_bindgen]
@@ -91,6 +92,7 @@ impl SessaoChunking {
             buffer: Vec::new(),
             offset_base: 0,
             config,
+            finalizado: false,
         })
     }
 
@@ -99,6 +101,9 @@ impl SessaoChunking {
     /// Cada fragmento de entrada deve ter no maximo tamanho_maximo bytes.
     /// Defina finalizar como true no ultimo fragmento para liberar o restante.
     pub fn enviar(&mut self, dados: &[u8], finalizar: bool) -> Result<Vec<u32>, JsValue> {
+        if self.finalizado {
+            return Err(JsValue::from_str("sessao de chunking ja finalizada"));
+        }
         if dados.len() > self.config.max_size {
             return Err(JsValue::from_str(
                 "fragmento de entrada excede tamanho_maximo",
@@ -146,10 +151,13 @@ impl SessaoChunking {
                 .ok_or_else(|| JsValue::from_str("offset do arquivo excedido"))?;
         }
 
-        if finalizar && !self.buffer.is_empty() {
-            return Err(JsValue::from_str(
-                "chunk final nao foi completamente processado",
-            ));
+        if finalizar {
+            if !self.buffer.is_empty() {
+                return Err(JsValue::from_str(
+                    "chunk final nao foi completamente processado",
+                ));
+            }
+            self.finalizado = true;
         }
         Ok(limites)
     }
@@ -197,6 +205,14 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(actual, expected);
         assert!(session.buffer.is_empty());
+    }
+
+    #[test]
+    fn sessao_rejeita_dados_apos_finalizacao() {
+        let mut session = SessaoChunking::new(8 * 1024, 16 * 1024, 32 * 1024)
+            .expect("sessao criada");
+        session.enviar(&[], true).expect("sessao finalizada");
+        assert!(session.enviar(b"novo", false).is_err());
     }
 
     #[test]
