@@ -390,6 +390,13 @@ fn error_response(status: StatusCode, code: &'static str, message: impl Into<Str
         .into_response()
 }
 
+fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+}
+
 async fn authenticate(
     State(state): State<AppState>,
     request: Request<Body>,
@@ -406,15 +413,8 @@ async fn authenticate(
             );
         }
     };
-    let headers = parts.headers.clone();
-    let header = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-    };
     let Some(token) =
-        header("authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
+        header_value(&parts.headers, "authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
     else {
         return error_response(
             StatusCode::UNAUTHORIZED,
@@ -422,50 +422,49 @@ async fn authenticate(
             "Bearer token obrigatorio",
         );
     };
-    let Some(application) = header("x-aplicativo") else {
+    let Some(application) = header_value(&parts.headers, "x-aplicativo") else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "cabecalho_obrigatorio",
             "x-aplicativo obrigatorio",
         );
     };
-    let Some(version) = header("x-versao-aplicativo") else {
+    let Some(version) = header_value(&parts.headers, "x-versao-aplicativo") else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "cabecalho_obrigatorio",
             "x-versao-aplicativo obrigatorio",
         );
     };
-    let Some(key_id) = header("x-chave-id") else {
+    let Some(key_id) = header_value(&parts.headers, "x-chave-id") else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "cabecalho_obrigatorio",
             "x-chave-id obrigatorio",
         );
     };
-    let Some(date_text) = header("x-data-assinatura") else {
+    let Some(date_text) = header_value(&parts.headers, "x-data-assinatura") else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "cabecalho_obrigatorio",
             "x-data-assinatura obrigatorio",
         );
     };
-    let Some(nonce) = header("x-nonce") else {
+    let Some(nonce) = header_value(&parts.headers, "x-nonce") else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "cabecalho_obrigatorio",
             "x-nonce obrigatorio",
         );
     };
-    let Some(signature_text) = header("x-assinatura") else {
+    let Some(signature_text) = header_value(&parts.headers, "x-assinatura") else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "cabecalho_obrigatorio",
             "x-assinatura obrigatoria",
         );
     };
-    let signature_version = header("x-versao-assinatura").unwrap_or_else(|| "0".to_owned());
-    drop(header);
+    let signature_version = header_value(&parts.headers, "x-versao-assinatura").unwrap_or_else(|| "0".to_owned());
     let date = match date_text.parse::<i64>() {
         Ok(value) => value,
         Err(_) => {
