@@ -1487,6 +1487,10 @@ mod tests {
     use tower::ServiceExt;
 
     fn test_state(directory: &Path) -> AppState {
+        test_state_with_callback(directory, String::new())
+    }
+
+    fn test_state_with_callback(directory: &Path, callback_url: String) -> AppState {
         let config = AppConfig {
             #[cfg(test)]
             jwt_secret: b"segredo-de-teste-com-mais-de-32-bytes".to_vec(),
@@ -1495,8 +1499,8 @@ mod tests {
             #[cfg(test)]
             jwt_audience: "alpha-core".to_owned(),
             introspection_url: String::new(),
-            callback_url: String::new(),
-            callback_token: String::new(),
+            callback_url,
+            callback_token: "token-omega-test".to_owned(),
             callback_application: "vault".to_owned(),
             callback_version: "1.0.0".to_owned(),
             callback_key_id: "omega-test-key".to_owned(),
@@ -1641,6 +1645,74 @@ mod tests {
                 .get("access-control-allow-origin")
                 .is_none()
         );
+    }
+
+    async fn receber_callback_teste(headers: HeaderMap, body: Bytes) -> StatusCode {
+        let Some(authorization) = headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+        else {
+            return StatusCode::UNAUTHORIZED;
+        };
+        let Some(application) = headers.get("x-aplicativo").and_then(|value| value.to_str().ok()) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let Some(version) = headers.get("x-versao-aplicativo").and_then(|value| value.to_str().ok()) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let Some(key_id) = headers.get("x-chave-id").and_then(|value| value.to_str().ok()) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let Some(date) = headers.get("x-data-assinatura").and_then(|value| value.to_str().ok()) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let Some(nonce) = headers.get("x-nonce").and_then(|value| value.to_str().ok()) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let Some(signature) = headers.get("x-assinatura").and_then(|value| value.to_str().ok()) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        if authorization != "token-omega-test" || application != "vault" || version != "1.0.0"
+            || key_id != "omega-test-key"
+        {
+            return StatusCode::UNAUTHORIZED;
+        }
+        let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&body) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let Some(manifest) = payload.get("manifest") else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let Some(manifest_hash) = payload.get("manifest_hash").and_then(serde_json::Value::as_str) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let Ok(manifest_bytes) = serde_json::to_vec(&canonicalizar_json(manifest)) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        if blake3::hash(&manifest_bytes).to_hex().as_str() != manifest_hash {
+            return StatusCode::BAD_REQUEST;
+        }
+        let body_hash = hex::encode(Sha256::digest(&body));
+        let token_hash = hex::encode(Sha256::digest(authorization.as_bytes()));
+        let canonical = format!(
+            "ALPHA-CORE-REQUEST-V1\\nPOST\\n/api/v1/armazenamento/commits\\n{application}\\n{version}\\n{key_id}\\n{date}\\n{nonce}\\n{token_hash}\\n{body_hash}"
+        );
+        let Ok(signature_bytes) = BASE64.decode(signature) else {
+            return StatusCode::UNAUTHORIZED;
+        };
+        let Ok(signature) = Signature::from_slice(&signature_bytes) else {
+            return StatusCode::UNAUTHORIZED;
+        };
+        let signing_key = SigningKey::from_bytes(&[9_u8; 32]);
+        if signing_key
+            .verifying_key()
+            .verify_strict(canonical.as_bytes(), &signature)
+            .is_err()
+        {
+            return StatusCode::UNAUTHORIZED;
+        }
+        StatusCode::CREATED
     }
 
     #[tokio::test]
@@ -1902,6 +1974,39 @@ mod tests {
                 "a".repeat(64)
             )
         );
+    }
+
+    #[tokio::test]
+    async fn callback_http_assina_requisicao_e_entrega_hash_canonico_ao_alpha_core() {
+        let directory = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new().route(
+            "/api/v1/armazenamento/commits",
+            post(receber_callback_teste),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let callback_url = format!("http://{address}/api/v1/armazenamento/commits");
+        let state = test_state_with_callback(directory.path(), callback_url);
+        let manifest = FileManifest {
+            file_id: "arquivo-integracao".to_owned(),
+            file_name: "integracao.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        let (commit, created) = state
+            .commits
+            .persist("conta-teste", "chave-integracao-omega-01", manifest)
+            .unwrap();
+        assert!(created);
+
+        deliver_commit(state.clone(), commit).await;
+
+        assert!(state.commits.pending().unwrap().is_empty());
+        server.abort();
     }
 
     #[test]
