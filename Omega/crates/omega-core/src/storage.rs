@@ -534,7 +534,9 @@ impl Storage {
         }
 
         if observed_cas.len() != expected_cas.len()
-            || expected_cas.iter().any(|(key, block)| observed_cas.get(key) != Some(block))
+            || expected_cas
+                .iter()
+                .any(|(key, block)| observed_cas.get(key) != Some(block))
         {
             return Err(StorageError::Corrupt(
                 "mapeamento CAS ausente ou divergente em relacao aos blocos".to_owned(),
