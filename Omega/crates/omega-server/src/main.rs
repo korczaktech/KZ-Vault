@@ -2758,13 +2758,20 @@ mod tests {
             String::new(),
             format!("http://{address}/gc"),
         );
-        state.storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
         state.storage.seal_active_segment().unwrap();
         let pack_path = directory
             .path()
             .join("storage/packs/pack-0000000000000001.pack");
-        let pack = std::fs::OpenOptions::new().write(true).open(&pack_path).unwrap();
-        pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+        let pack = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pack_path)
+            .unwrap();
+        pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
 
         let identidade = AuthenticatedAccount {
             account: "conta-teste".to_owned(),
@@ -2800,13 +2807,6 @@ mod tests {
                 .await
                 .unwrap()
         });
-        assert!(
-            tokio::time::timeout(Duration::from_millis(25), async {
-                let _ = upload.is_finished();
-            })
-            .await
-            .is_ok()
-        );
         tokio::time::sleep(Duration::from_millis(25)).await;
         assert!(!upload.is_finished());
 
