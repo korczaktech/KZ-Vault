@@ -1505,10 +1505,7 @@ mod tests {
             "application/json",
         );
         let (parts, _) = request.into_parts();
-        let request = Request::from_parts(
-            parts,
-            Body::from(r#"{"chunks":[]}"#),
-        );
+        let request = Request::from_parts(parts, Body::from(r#"{"chunks":[]}"#));
         let response = build_router(state).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
