@@ -142,6 +142,7 @@ impl BloomFilter {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn fingerprint_for_keys(keys: &[Vec<u8>]) -> [u8; 32] {
         let mut fingerprint = [0_u8; 32];
         for key in keys {
