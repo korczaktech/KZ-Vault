@@ -981,7 +981,7 @@ fn storage_error(error: StorageError) -> Response {
 }
 
 fn schedule_delivery(state: AppState, commit: StoredCommit) {
-    if commit.callback_delivered || state.config.callback_url.is_empty() {
+    if commit.callback_delivered || commit.callback_blocked || state.config.callback_url.is_empty() {
         return;
     }
     let key = format!("{}:{}", commit.account, commit.idempotency_key);
