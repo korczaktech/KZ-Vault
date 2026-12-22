@@ -1,3 +1,5 @@
+use std::io::Read;
+
 /// Limites usados pelo algoritmo FastCDC.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ChunkingConfig {
@@ -21,6 +23,23 @@ impl Default for ChunkingConfig {
 pub struct Chunk {
     pub offset: usize,
     pub bytes: Vec<u8>,
+}
+
+fn validate_config(config: ChunkingConfig) -> Result<(), &'static str> {
+    validate_config(config)?;
+    Ok(())
+}
+
+/// Cria um FastCDC v2020 de streaming, com buffer interno limitado a max_size.
+pub fn stream_content<R: Read>(
+    reader: R,
+    config: ChunkingConfig,
+) -> Result<fastcdc::v2020::StreamCDC<R>, &'static str> {
+    validate_config(config)?;
+    let min_size = u32::try_from(config.min_size).map_err(|_| "tamanho minimo excede u32")?;
+    let average_size = u32::try_from(config.average_size).map_err(|_| "tamanho medio excede u32")?;
+    let max_size = u32::try_from(config.max_size).map_err(|_| "tamanho maximo excede u32")?;
+    Ok(fastcdc::v2020::StreamCDC::new(reader, min_size, average_size, max_size))
 }
 
 /// Divide um arquivo em chunks content-defined com limites deterministas.
@@ -67,7 +86,9 @@ pub fn split_content(content: &[u8], config: ChunkingConfig) -> Result<Vec<Chunk
 
 #[cfg(test)]
 mod tests {
-    use super::{ChunkingConfig, split_content};
+    use std::io::Cursor;
+
+    use super::{ChunkingConfig, split_content, stream_content};
 
     fn sample() -> Vec<u8> {
         let mut value = 0x1234_5678_u32;
@@ -104,6 +125,28 @@ mod tests {
                 .iter()
                 .all(|chunk| chunk.bytes.len() <= config.max_size)
         );
+    }
+
+    #[test]
+    fn streaming_fastcdc_reproduz_limites_e_cobertura() {
+        let content = sample();
+        let config = ChunkingConfig {
+            min_size: 8 * 1024,
+            average_size: 32 * 1024,
+            max_size: 64 * 1024,
+        };
+        let expected = split_content(&content, config).expect("chunking em memoria");
+        let streamed = stream_content(Cursor::new(content), config)
+            .expect("chunker de streaming")
+            .map(|chunk| chunk.expect("chunk lido"))
+            .collect::<Vec<_>>();
+
+        assert_eq!(streamed.len(), expected.len());
+        for (actual, expected) in streamed.iter().zip(expected.iter()) {
+            assert_eq!(actual.offset as usize, expected.offset);
+            assert_eq!(actual.length, expected.bytes.len());
+            assert_eq!(actual.data, expected.bytes);
+        }
     }
 
     #[test]

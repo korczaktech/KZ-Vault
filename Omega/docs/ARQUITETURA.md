@@ -74,17 +74,17 @@ A escrita e serializada no processo para impedir que duas operacoes concorrentes
 
 O algoritmo FastCDC (perfil v2020) divide o arquivo em chunks content-defined. Os limites padrao sao 64 KiB minimo, 256 KiB medio e 1 MiB maximo. Os parametros devem permanecer estaveis entre edicoes do mesmo arquivo para maximizar a reutilizacao.
 
-`Storage::put_file` persiste cada chunk pelo CAS e retorna offset, tamanho e BlockId. Chunks inalterados sao reutilizados; somente chunks novos sao cifrados e anexados. Manifestos de arquivo e commits atomicos pertencem a Fase 3.
+`Storage::put_file` e um adaptador de `Storage::put_reader`. O caminho de leitor usa `fastcdc::v2020::StreamCDC`, mantendo somente o buffer do chunk atual (limitado por `max_size`) em memoria; cada chunk e cifrado, deduplicado e persistido antes da leitura do proximo. O retorno contem offset, tamanho e BlockId. Chunks inalterados sao reutilizados; somente chunks novos sao cifrados e anexados. Manifestos de arquivo e commits atomicos pertencem a Fase 3.
 
 ### Bloom Filter
 
 O Bloom Filter e um indice probabilistico auxiliar sobre as chaves CAS:
 
-- `bloom.bin` persiste versao, dimensao, quantidade de hashes, quantidade de itens, bits e checksum BLAKE3.
+- `bloom.bin` persiste versao, dimensao, quantidade de hashes, quantidade de itens, fingerprint do conjunto CAS, bits e checksum BLAKE3.
 - A persistencia usa arquivo temporario, sincronizacao e renomeacao.
-- Na inicializacao, o filtro so e aceito quando a contagem corresponde a quantidade de entradas CAS; caso contrario, e reconstruido a partir do indice redb autoritativo.
+- O redb mantem um fingerprint incremental do conjunto CAS na mesma transacao que grava cada entrada. Na inicializacao, o filtro so e aceito quando contagem e fingerprint correspondem ao indice autoritativo; divergencia, checksum invalido, formato invalido ou arquivo ausente provoca reconstrucao.
 - A consulta positiva e sempre confirmada no indice CAS. Falso positivo nunca significa que o chunk existe.
-- Uma interrupcao depois do commit CAS e antes da persistencia do Bloom causa divergencia de contagem e reconstrucao na proxima inicializacao.
+- Uma interrupcao depois do commit CAS e antes da persistencia do Bloom causa divergencia do fingerprint e reconstrucao na proxima inicializacao. O fingerprint tambem detecta filtro divergente com a mesma contagem.
 
 ### Interface WebAssembly
 
@@ -99,7 +99,7 @@ A ordem de persistencia de um bloco e:
 3. Executar `sync_data` no packfile.
 4. Inserir a localizacao no indice e, quando aplicavel, a chave CAS na mesma transacao redb.
 5. Confirmar a transacao redb.
-6. Atualizar o Bloom Filter em memoria; a persistencia ocorre em `flush` ou ao descartar o armazenamento.
+6. Atualizar o Bloom Filter em memoria, incluindo o fingerprint; a persistencia ocorre em `flush` ou ao descartar o armazenamento.
 
 Se o processo falhar entre os passos 3 e 5, pode restar um registro sem entrada no indice. Esse registro nao e exposto por consultas; o segmento antigo nao e reutilizado depois de reiniciar. A coleta desses registros nao e feita nesta fase.
 

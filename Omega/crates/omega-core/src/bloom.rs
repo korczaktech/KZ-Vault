@@ -3,15 +3,17 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 const MAGIC: &[u8; 4] = b"OMBF";
-const VERSION: u8 = 1;
-const FIXED_HEADER_SIZE: usize = 33;
+const VERSION: u8 = 2;
+const FIXED_HEADER_SIZE: usize = 65;
 const CHECKSUM_SIZE: usize = 32;
+const MAX_FILTER_BYTES: u64 = 64 * 1024 * 1024;
 
 pub(crate) struct BloomFilter {
     bits: Vec<u8>,
     bit_count: u64,
     hash_count: u32,
     item_count: u64,
+    fingerprint: [u8; 32],
 }
 
 impl BloomFilter {
@@ -28,6 +30,7 @@ impl BloomFilter {
             bit_count,
             hash_count,
             item_count: 0,
+            fingerprint: [0; 32],
         };
         for key in keys {
             filter.insert(key);
@@ -36,6 +39,10 @@ impl BloomFilter {
     }
 
     pub(crate) fn insert(&mut self, value: &[u8]) {
+        let digest = blake3::hash(value);
+        for (target, source) in self.fingerprint.iter_mut().zip(digest.as_bytes()) {
+            *target ^= source;
+        }
         for position in self.positions(value) {
             self.bits[(position / 8) as usize] |= 1_u8 << (position % 8);
         }
@@ -48,12 +55,19 @@ impl BloomFilter {
             .all(|position| self.bits[(position / 8) as usize] & (1_u8 << (position % 8)) != 0)
     }
 
-    pub(crate) fn load(path: &Path, expected_count: u64) -> io::Result<Option<Self>> {
+    pub(crate) fn load(
+        path: &Path,
+        expected_count: u64,
+        expected_fingerprint: &[u8; 32],
+    ) -> io::Result<Option<Self>> {
         let mut file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
+        if file.metadata()?.len() > MAX_FILTER_BYTES + FIXED_HEADER_SIZE as u64 + CHECKSUM_SIZE as u64 {
+            return Ok(None);
+        }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         if bytes.len() < FIXED_HEADER_SIZE + CHECKSUM_SIZE
@@ -71,12 +85,20 @@ impl BloomFilter {
             .ok()
             .and_then(|length| FIXED_HEADER_SIZE.checked_add(length))
             .and_then(|length| length.checked_add(CHECKSUM_SIZE));
-        if bit_count == 0
+        if bit_count < 1024
             || hash_count == 0
+            || hash_count > 64
             || item_count != expected_count
+            || bits_len > MAX_FILTER_BYTES
             || bits_len != bit_count.div_ceil(8)
             || expected_len != Some(bytes.len())
         {
+            return Ok(None);
+        }
+
+        let mut fingerprint = [0_u8; 32];
+        fingerprint.copy_from_slice(&bytes[33..65]);
+        if &fingerprint != expected_fingerprint {
             return Ok(None);
         }
 
@@ -89,6 +111,7 @@ impl BloomFilter {
             bit_count,
             hash_count,
             item_count,
+            fingerprint,
         }))
     }
 
@@ -104,6 +127,7 @@ impl BloomFilter {
         bytes.extend_from_slice(&self.hash_count.to_be_bytes());
         bytes.extend_from_slice(&self.item_count.to_be_bytes());
         bytes.extend_from_slice(&(self.bits.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(&self.fingerprint);
         bytes.extend_from_slice(&self.bits);
         let checksum = blake3::hash(&bytes);
         bytes.extend_from_slice(checksum.as_bytes());
@@ -114,6 +138,17 @@ impl BloomFilter {
         file.sync_all()?;
         fs::rename(temporary_path, path)?;
         Ok(())
+    }
+
+    pub(crate) fn fingerprint_for_keys(keys: &[Vec<u8>]) -> [u8; 32] {
+        let mut fingerprint = [0_u8; 32];
+        for key in keys {
+            let digest = blake3::hash(key);
+            for (target, source) in fingerprint.iter_mut().zip(digest.as_bytes()) {
+                *target ^= source;
+            }
+        }
+        fingerprint
     }
 
     fn positions(&self, value: &[u8]) -> Vec<u64> {
@@ -140,7 +175,8 @@ mod tests {
         let keys = vec![b"alpha".to_vec(), b"beta".to_vec()];
         let filter = BloomFilter::from_keys(&keys);
         filter.persist(&path).expect("filtro persistido");
-        let loaded = BloomFilter::load(&path, 2)
+        let fingerprint = BloomFilter::fingerprint_for_keys(&keys);
+        let loaded = BloomFilter::load(&path, 2, &fingerprint)
             .expect("leitura")
             .expect("filtro valido");
         assert!(loaded.contains(b"alpha"));
@@ -148,16 +184,36 @@ mod tests {
     }
 
     #[test]
+    fn rejeita_filtro_com_mesma_contagem_mas_chaves_diferentes() {
+        let directory = tempdir().expect("diretorio temporario");
+        let path = directory.path().join("bloom.bin");
+        let keys = vec![b"alpha".to_vec(), b"beta".to_vec()];
+        BloomFilter::from_keys(&keys)
+            .persist(&path)
+            .expect("filtro persistido");
+        let divergent = vec![b"alpha".to_vec(), b"gamma".to_vec()];
+        let fingerprint = BloomFilter::fingerprint_for_keys(&divergent);
+        assert!(BloomFilter::load(&path, 2, &fingerprint)
+            .expect("leitura")
+            .is_none());
+    }
+
+    #[test]
     fn descarta_filtro_corrompido_ou_desatualizado() {
         let directory = tempdir().expect("diretorio temporario");
         let path = directory.path().join("bloom.bin");
-        BloomFilter::from_keys(&[b"alpha".to_vec()])
+        let keys = vec![b"alpha".to_vec()];
+        BloomFilter::from_keys(&keys)
             .persist(&path)
             .expect("filtro persistido");
-        assert!(BloomFilter::load(&path, 2).expect("leitura").is_none());
+        assert!(BloomFilter::load(&path, 2, &[0; 32])
+            .expect("leitura")
+            .is_none());
         let mut bytes = std::fs::read(&path).expect("filtro lido");
         bytes[40] ^= 0x80;
         std::fs::write(&path, bytes).expect("filtro alterado");
-        assert!(BloomFilter::load(&path, 1).expect("leitura").is_none());
+        assert!(BloomFilter::load(&path, 1, &BloomFilter::fingerprint_for_keys(&keys))
+            .expect("leitura")
+            .is_none());
     }
 }
