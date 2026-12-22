@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
+#[cfg(test)]
+use tokio::sync::Barrier;
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, Path as RoutePath, Request, State};
@@ -206,6 +208,8 @@ struct AppState {
     token_cache: Arc<Mutex<HashMap<String, CachedIdentity>>>,
     leases: Arc<LeaseStore>,
     gc_lock: Arc<AsyncMutex<()>>,
+    #[cfg(test)]
+    upload_barrier: Option<(Arc<Barrier>, Arc<Barrier>)>,
 }
 
 impl AppState {
@@ -233,6 +237,8 @@ impl AppState {
             token_cache: Arc::new(Mutex::new(HashMap::new())),
             leases: Arc::new(leases),
             gc_lock: Arc::new(AsyncMutex::new(())),
+            #[cfg(test)]
+            upload_barrier: None,
         })
     }
 }
@@ -1262,6 +1268,11 @@ async fn upload_chunk(
     body: Bytes,
 ) -> Response {
     let _gc_guard = state.gc_lock.lock().await;
+    #[cfg(test)]
+    if let Some((entered, release)) = &state.upload_barrier {
+        entered.wait().await;
+        release.wait().await;
+    }
     let cas_bytes = match hex::decode(&cas_text) {
         Ok(bytes) if bytes.len() == 32 => bytes,
         _ => {
@@ -2853,6 +2864,118 @@ mod tests {
         assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
 
         servidor.abort();
+    }
+
+    #[tokio::test]
+    async fn deduplicacao_upload_cria_lease_antes_do_gc_e_commit_preserva_segmento() {
+        use tokio::sync::Barrier;
+
+        let directory = tempfile::tempdir().unwrap();
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::new([7_u8; 32]);
+        let encrypted = encrypt_chunk(&account, &master_key, b"corrida upload gc commit").unwrap();
+        let cas_id = encrypted_content_id(&encrypted).unwrap();
+        let cas_hex = hex::encode(cas_id);
+        let state = test_state_with_callback_and_gc(
+            directory.path(),
+            String::new(),
+            "http://127.0.0.1:9/gc".to_owned(),
+        );
+        state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
+        state.storage.seal_active_segment().unwrap();
+        let pack_path = directory
+            .path()
+            .join("storage/packs/pack-0000000000000001.pack");
+        let pack = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pack_path)
+            .unwrap();
+        pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+
+        let upload_entered = Arc::new(Barrier::new(2));
+        let upload_release = Arc::new(Barrier::new(2));
+        state.upload_barrier = Some((
+            Arc::clone(&upload_entered),
+            Arc::clone(&upload_release),
+        ));
+        let upload_state = state.clone();
+        let upload_cas = cas_hex.clone();
+        let upload_bytes = encrypted.clone();
+        let upload = tokio::spawn(async move {
+            build_router(upload_state)
+                .oneshot(signed_request(
+                    "PUT",
+                    &format!("/api/v1/chunks/{upload_cas}"),
+                    upload_bytes,
+                    "application/octet-stream",
+                ))
+                .await
+                .unwrap()
+        });
+        upload_entered.wait().await;
+
+        let identidade = AuthenticatedAccount {
+            account: "conta-teste".to_owned(),
+            application: "vault".to_owned(),
+            key_id: "vault-test-key".to_owned(),
+            permissions: vec!["omega:gc:run".to_owned()],
+        };
+        let gc_state = state.clone();
+        let gc = tokio::spawn(async move {
+            run_garbage_collection(
+                State(gc_state),
+                Extension(identidade),
+                Json(GarbageCollectionRequest {
+                    minimum_age_seconds: Some(3600),
+                }),
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        assert!(!gc.is_finished());
+
+        upload_release.wait().await;
+        let upload_response = upload.await.unwrap();
+        assert_eq!(upload_response.status(), StatusCode::CREATED);
+        assert!(
+            state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), cas_hex.clone()))
+        );
+
+        let gc_response = gc.await.unwrap();
+        assert_eq!(gc_response.status(), StatusCode::OK);
+        let gc_body = to_bytes(gc_response.into_body(), 64 * 1024).await.unwrap();
+        let gc_json: serde_json::Value = serde_json::from_slice(&gc_body).unwrap();
+        assert_eq!(gc_json["segments_removed"], 0);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
+        assert!(pack_path.exists());
+
+        let manifesto = serde_json::json!({"manifest":{
+            "file_id":"arquivo-corrida",
+            "file_name":"corrida.bin",
+            "content_type":"application/octet-stream",
+            "size":24,
+            "chunks":[{"cas_id":cas_hex,"offset":0,"length":24}]
+        }});
+        let corpo = serde_json::to_vec(&manifesto).unwrap();
+        let primeira = build_router(state.clone())
+            .oneshot(request("POST", "/api/v1/manifests/commit", corpo.clone()))
+            .await
+            .unwrap();
+        assert_eq!(primeira.status(), StatusCode::CREATED);
+        let repetida = build_router(state.clone())
+            .oneshot(request("POST", "/api/v1/manifests/commit", corpo))
+            .await
+            .unwrap();
+        assert_eq!(repetida.status(), StatusCode::OK);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
     }
 
     #[tokio::test]
