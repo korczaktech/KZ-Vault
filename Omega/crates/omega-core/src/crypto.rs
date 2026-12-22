@@ -153,7 +153,12 @@ pub fn decrypt_chunk(
     Ok(plaintext)
 }
 
-fn keyed_digest(account: &AccountId, master_key: &AccountMasterKey, domain: &[u8], input: &[u8]) -> [u8; 32] {
+fn keyed_digest(
+    account: &AccountId,
+    master_key: &AccountMasterKey,
+    domain: &[u8],
+    input: &[u8],
+) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_keyed(master_key.as_bytes());
     hasher.update(&(account.as_bytes().len() as u64).to_be_bytes());
     hasher.update(account.as_bytes());
@@ -174,7 +179,9 @@ mod tests {
     use super::{AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypt_chunk};
     use crate::AccountId;
 
-    fn account() -> AccountId { AccountId::new("conta-a").expect("conta valida") }
+    fn account() -> AccountId {
+        AccountId::new("conta-a").expect("conta valida")
+    }
 
     fn key() -> AccountMasterKey {
         AccountMasterKey::new([7_u8; 32])
@@ -214,10 +221,19 @@ mod tests {
         let master = key();
         let first = AccountId::new("conta-a").expect("conta");
         let second = AccountId::new("conta-b").expect("conta");
-        assert_ne!(content_id(&first, &master, b"mesmo conteudo"), content_id(&second, &master, b"mesmo conteudo"));
-        assert_ne!(encrypt_chunk(&first, &master, b"mesmo conteudo").expect("cifra"), encrypt_chunk(&second, &master, b"mesmo conteudo").expect("cifra"));
+        assert_ne!(
+            content_id(&first, &master, b"mesmo conteudo"),
+            content_id(&second, &master, b"mesmo conteudo")
+        );
+        assert_ne!(
+            encrypt_chunk(&first, &master, b"mesmo conteudo").expect("cifra"),
+            encrypt_chunk(&second, &master, b"mesmo conteudo").expect("cifra")
+        );
         let encrypted = encrypt_chunk(&first, &master, b"mesmo conteudo").expect("cifra");
-        assert_eq!(decrypt_chunk(&second, &master, &encrypted), Err(CryptoError::AuthenticationFailed));
+        assert_eq!(
+            decrypt_chunk(&second, &master, &encrypted),
+            Err(CryptoError::AuthenticationFailed)
+        );
     }
 
     #[test]
