@@ -60,10 +60,16 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 ## Fase 4 — Seguranca operacional e recuperacao (20%)
 
-- [ ] Leases (5%)
-- [ ] Garbage Collection seguro (5%)
-- [ ] Verificacao de referencias no Alpha Core em lotes (5%)
-- [ ] Recuperacao apos crashes e validacao de integridade (5%)
+- [x] Sistema de leases persistentes, isolados por conta, com TTL, liberacao e expiracao (5%)
+- [x] Garbage Collection conservador por segmentos selados, protegendo leases e callbacks pendentes (5%)
+- [x] Endpoint Alpha Core `POST /api/v1/armazenamento/gc/verify-orphans`, com autorizacao e lotes de ate 256 CAS (5%)
+- [x] Recuperacao apos crashes, reconstrucao do indice redb e validacao de integridade dos packfiles (5%)
+
+**Estado:** concluida (20%; 80% funcional acumulado). Leases sao persistidos atomicamente em `OMEGA_DATA_DIR/leases`, associados a conta autenticada e removidos na expiracao ou liberacao. O GC sela o segmento ativo, considera somente segmentos antigos, protege CAS com leases e commits cujo callback ainda esta pendente, consulta o Alpha Core em lotes e aborta sem excluir dados se o Control Plane estiver indisponivel. Um segmento so e removido quando todos os seus registros sao confirmados como orfaos. O Alpha Core mantem referencias logicas atuais por conta/arquivo em `omega_referencias`, com tombstones para exclusoes e reconstrucao recuperavel a partir do log de commits. Na inicializacao, Omega valida limites, cabecalhos, contas, BlockIds e checksums. Se `index.redb` estiver ausente, usa o marcador duravel `index.rebuild` para reconstruir o indice a partir dos packfiles; o marcador permite repetir a reconstrucao com seguranca apos outro crash. Um indice vazio sem marcador e tratado como estado valido de GC interrompido, evitando ressuscitar segmentos ja coletados. O Bloom Filter e reconstruido depois do indice, a partir do conjunto CAS autoritativo.
+
+**Evidencia de CI:**
+- Omega: execucao [51048256298](https://github.com/korczaktech/KZ-Vault/actions/runs/51048256298), Rustfmt, Clippy, 56 testes do omega-core, 26 testes do omega-server, 8 testes do omega-wasm e verificacao WebAssembly aprovados.
+- Alpha Core: execucao [51044863143](https://github.com/korczaktech/Alpha-Core/actions/runs/51044863143), Rustfmt, Clippy, 63 testes aprovados e 6 ignorados; dois testes de integracao com MongoDB descartavel executados separadamente, incluindo persistencia de referencias, tombstone, endpoint HTTP autenticado de verificacao GC, callback e idempotencia; build release aprovado.
 
 ## Fase 5 — Performance, redundancia e producao (20%)
 
