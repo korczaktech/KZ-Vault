@@ -24,9 +24,9 @@ O Omega e implementado em Rust. Esta pasta contem o motor, o servidor HTTP, a fr
 
 O Omega valida localmente a assinatura Ed25519 do cliente e consulta o endpoint de introspeccao do Alpha Core para validar JWT, permissao, versao, chave e revogacao. O segredo HS256 permanece somente no Alpha Core. A resposta de introspeccao e armazenada em cache por ate 30 segundos.
 
-O callback de commit usa uma identidade de servico exclusiva, outbox persistente e chave de idempotencia estavel. O manifesto e serializado com chaves JSON ordenadas recursivamente antes do BLAKE3, com vetor de contrato compartilhado entre os repositorios. Falhas temporarias usam backoff exponencial; erros HTTP 4xx permanentes bloqueiam a entrega ate uma notificacao explicita reativar a tentativa. O cache de introspeccao separa token, aplicativo, versao e identificador de chave.
+O callback de commit usa uma identidade de servico exclusiva, outbox persistente e chave de idempotencia estavel. O manifesto e serializado com chaves JSON ordenadas recursivamente antes do BLAKE3, com vetor de contrato compartilhado entre os repositorios. Antes do commit, o servidor verifica o comprimento original de cada chunk a partir do payload cifrado. Falhas temporarias usam backoff exponencial; erros HTTP 4xx permanentes bloqueiam a entrega ate uma notificacao explicita reativar a tentativa. O cache de introspeccao separa token, aplicativo, versao e identificador de chave.
 
-O cliente WASM expoe `assinar_requisicao`, que produz os cabecalhos HTTP assinados para `fetch`. A semente Ed25519 do cliente nao e enviada ao servidor.
+O cliente WASM expoe `assinar_requisicao` para operacoes comuns e `assinar_requisicao_com_idempotencia` para commits. A segunda funcao produz `Idempotency-Key` e assinatura Ed25519 V2, vinculando a chave idempotente a assinatura. A semente Ed25519 do cliente nao e enviada ao servidor.
 
 ## Configuracao de runtime
 
@@ -53,7 +53,7 @@ cargo check -p omega-wasm --target wasm32-unknown-unknown
 ```
 
 Ultima validacao da Fase 3:
-- Omega CI: 71 testes aprovados (48 core, 16 servidor, 7 WASM), Rustfmt, Clippy e verificacao WASM aprovados. Inclui teste HTTP real do callback assinado e preflight CORS. [GitHub Actions](https://github.com/korczaktech/KZ-Vault/actions/runs/51031843949)
-- Alpha Core CI: 63 testes aprovados, 5 ignorados, Rustfmt, Clippy e build release aprovados; teste de integracao MongoDB executado separadamente e aprovado. [GitHub Actions](https://github.com/korczaktech/Alpha-Core/actions/runs/51032662273)
+- Omega CI: 76 testes aprovados (48 core, 20 servidor, 8 WASM), Rustfmt, Clippy e verificacao WASM aprovados. Inclui teste de assinatura V2, validacao de tamanho de chunk, retry HTTP 503→200 e notificacao com entrega HTTP. [GitHub Actions](https://github.com/korczaktech/KZ-Vault/actions/runs/51038380805)
+- Alpha Core CI: 63 testes aprovados, 6 ignorados, Rustfmt, Clippy e build release aprovados; dois testes de integracao MongoDB executados separadamente, incluindo a rota HTTP real do callback Omega. [GitHub Actions](https://github.com/korczaktech/Alpha-Core/actions/runs/51038298962)
 
 Detalhes do protocolo, endpoints, cabecalhos e provisionamento estao em `docs/PROTOCOLO-HTTP.md` e `docs/CONTRATOS-ALPHA-CORE.md`.
