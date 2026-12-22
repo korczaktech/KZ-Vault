@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::net::SocketAddr;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::body::{Body, Bytes};
+use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{Extension, Path as RoutePath, Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
@@ -16,10 +16,14 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use ed25519_dalek::{Signature, VerifyingKey};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use omega_core::{AccountId, Storage, StorageConfig, StorageError, encrypted_content_id};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -33,6 +37,7 @@ struct AppConfig {
     callback_authorization: Option<String>,
     data_dir: PathBuf,
     bind: SocketAddr,
+    public_keys: HashMap<String, HashMap<String, String>>,
 }
 
 impl AppConfig {
@@ -47,6 +52,10 @@ impl AppConfig {
         if !callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1") {
             return Err("ALPHA_CORE_COMMIT_URL deve usar HTTPS (HTTP somente para loopback)".to_owned());
         }
+        let public_keys_json = std::env::var("OMEGA_PUBLIC_KEYS_JSON")
+            .map_err(|_| "OMEGA_PUBLIC_KEYS_JSON nao configurado".to_owned())?;
+        let public_keys = serde_json::from_str(&public_keys_json)
+            .map_err(|error| format!("OMEGA_PUBLIC_KEYS_JSON invalido: {error}"))?;
         let bind = std::env::var("OMEGA_BIND")
             .unwrap_or_else(|_| "0.0.0.0:10000".to_owned())
             .parse()
@@ -59,6 +68,7 @@ impl AppConfig {
             callback_authorization: std::env::var("ALPHA_CORE_AUTHORIZATION").ok(),
             data_dir: std::env::var("OMEGA_DATA_DIR").unwrap_or_else(|_| "./omega-data".to_owned()).into(),
             bind,
+            public_keys,
         })
     }
 }
@@ -73,12 +83,6 @@ struct Claims {
     key_id: String,
     #[serde(rename = "permissoes")]
     permissions: Vec<String>,
-    #[serde(rename = "exp")]
-    expires_at: u64,
-    #[serde(rename = "iss")]
-    issuer: String,
-    #[serde(rename = "aud")]
-    audience: String,
 }
 
 #[derive(Clone)]
@@ -93,6 +97,7 @@ struct AppState {
     config: AppConfig,
     http: Client,
     in_flight: Arc<Mutex<HashSet<String>>>,
+    nonces: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 impl AppState {
@@ -114,6 +119,7 @@ impl AppState {
             config,
             http,
             in_flight: Arc::new(Mutex::new(HashSet::new())),
+            nonces: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 }
@@ -263,36 +269,109 @@ fn error_response(status: StatusCode, code: &'static str, message: impl Into<Str
     (status, Json(ErrorBody { codigo: code, mensagem: message.into() })).into_response()
 }
 
-async fn authenticate(State(state): State<AppState>, mut request: Request<Body>, next: Next) -> Response {
-    let token = request.headers().get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    let Some(token) = token else {
+async fn authenticate(State(state): State<AppState>, request: Request<Body>, next: Next) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let body = match to_bytes(body, 64 * 1024 * 1024 + 49).await {
+        Ok(body) => body,
+        Err(_) => return error_response(StatusCode::PAYLOAD_TOO_LARGE, "corpo_muito_grande", "Payload excede o limite permitido"),
+    };
+    let header = |name: &str| parts.headers.get(name).and_then(|value| value.to_str().ok()).map(str::to_owned);
+    let Some(token) = header("authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned)) else {
         return error_response(StatusCode::UNAUTHORIZED, "token_ausente", "Bearer token obrigatorio");
     };
     let mut validation = Validation::new(Algorithm::HS256);
     validation.set_issuer(&[state.config.jwt_issuer.as_str()]);
     validation.set_audience(&[state.config.jwt_audience.as_str()]);
     validation.leeway = 0;
-    let decoded = decode::<Claims>(
-        token,
-        &DecodingKey::from_secret(&state.config.jwt_secret),
-        &validation,
-    );
+    let decoded = decode::<Claims>(&token, &DecodingKey::from_secret(&state.config.jwt_secret), &validation);
     let Ok(decoded) = decoded else {
         return error_response(StatusCode::UNAUTHORIZED, "token_invalido", "Token Alpha Core invalido ou expirado");
     };
     let claims = decoded.claims;
-    if claims.subject.trim().is_empty()
-        || claims.application.trim().is_empty()
-        || claims.key_id.trim().is_empty()
-        || claims.permissions.is_empty()
-        || !(claims.permissions.iter().any(|permission| permission == "omega:acessar" || permission == "vault:acessar" || permission == "gateway:acessar" || permission == "admin:*"))
-    {
-        return error_response(StatusCode::FORBIDDEN, "permissao_insuficiente", "Token sem permissao de acesso ao Omega");
+    let Some(application) = header("x-aplicativo") else {
+        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-aplicativo obrigatorio");
+    };
+    let Some(version) = header("x-versao-aplicativo") else {
+        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-versao-aplicativo obrigatorio");
+    };
+    let Some(key_id) = header("x-chave-id") else {
+        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-chave-id obrigatorio");
+    };
+    let Some(date_text) = header("x-data-assinatura") else {
+        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-data-assinatura obrigatorio");
+    };
+    let Some(nonce) = header("x-nonce") else {
+        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-nonce obrigatorio");
+    };
+    let Some(signature_text) = header("x-assinatura") else {
+        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-assinatura obrigatoria");
+    };
+    let signature_version = header("x-versao-assinatura").unwrap_or_else(|| "0".to_owned());
+    let date = match date_text.parse::<i64>() {
+        Ok(value) => value,
+        Err(_) => return error_response(StatusCode::BAD_REQUEST, "data_assinatura_invalida", "Data de assinatura invalida"),
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |value| value.as_secs() as i64);
+    if date.abs_diff(now) > 300 {
+        return error_response(StatusCode::UNAUTHORIZED, "assinatura_fora_da_validade", "Assinatura fora da janela de cinco minutos");
     }
-    request.extensions_mut().insert(AuthenticatedAccount { account: claims.subject });
-    next.run(request).await
+    if !(16..=128).contains(&nonce.len()) || !nonce.bytes().all(|value| value.is_ascii_alphanumeric() || value == b'-' || value == b'_') {
+        return error_response(StatusCode::BAD_REQUEST, "nonce_invalido", "Nonce deve conter 16 a 128 caracteres ASCII");
+    }
+    if signature_version != "1" {
+        return error_response(StatusCode::UPGRADE_REQUIRED, "versao_assinatura_incompativel", "Somente assinatura Alpha Core versao 1 e aceita");
+    }
+    if claims.subject.trim().is_empty()
+        || claims.application != application
+        || claims.key_id != key_id
+        || claims.permissions.is_empty()
+        || !claims.permissions.iter().any(|permission| matches!(permission.as_str(), "omega:acessar" | "vault:acessar" | "gateway:acessar" | "admin:*"))
+    {
+        return error_response(StatusCode::FORBIDDEN, "permissao_insuficiente", "Identidade, chave ou permissao nao autorizada para Omega");
+    }
+    let Some(encoded_key) = state.config.public_keys.get(&application).and_then(|keys| keys.get(&key_id)) else {
+        return error_response(StatusCode::FORBIDDEN, "chave_nao_cadastrada", "Chave publica nao cadastrada no Omega");
+    };
+    let public_key_bytes = match BASE64.decode(encoded_key) {
+        Ok(bytes) if bytes.len() == 32 => bytes,
+        _ => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "chave_publica_invalida", "Configuracao de chave publica invalida"),
+    };
+    let mut public_key = [0_u8; 32];
+    public_key.copy_from_slice(&public_key_bytes);
+    let verifying_key = match VerifyingKey::from_bytes(&public_key) {
+        Ok(key) => key,
+        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "chave_publica_invalida", "Chave Ed25519 invalida"),
+    };
+    let signature_bytes = match BASE64.decode(signature_text) {
+        Ok(bytes) => bytes,
+        Err(_) => return error_response(StatusCode::UNAUTHORIZED, "assinatura_invalida", "Assinatura em Base64 invalida"),
+    };
+    let signature = match Signature::from_slice(&signature_bytes) {
+        Ok(signature) => signature,
+        Err(_) => return error_response(StatusCode::UNAUTHORIZED, "assinatura_invalida", "Assinatura Ed25519 invalida"),
+    };
+    let path = parts.uri.path_and_query().map(|value| value.as_str()).unwrap_or(parts.uri.path());
+    let body_hash = hex::encode(Sha256::digest(&body));
+    let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+    let canonical = format!(
+        "ALPHA-CORE-REQUEST-V1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        parts.method.as_str(), path, application, version, key_id, date_text, nonce, token_hash, body_hash
+    );
+    if verifying_key.verify_strict(canonical.as_bytes(), &signature).is_err() {
+        return error_response(StatusCode::UNAUTHORIZED, "assinatura_invalida", "Assinatura digital da requisicao recusada");
+    }
+    let nonce_key = format!("{application}:{key_id}:{nonce}");
+    let mut nonces = match state.nonces.lock() {
+        Ok(nonces) => nonces,
+        Err(_) => return error_response(StatusCode::SERVICE_UNAVAILABLE, "nonce_indisponivel", "Controle de repeticao indisponivel"),
+    };
+    nonces.retain(|_, expiration| *expiration > now as u64);
+    if nonces.insert(nonce_key, now.saturating_add(600) as u64).is_some() {
+        return error_response(StatusCode::CONFLICT, "requisicao_repetida", "Nonce ja utilizado");
+    }
+    drop(nonces);
+    parts.extensions.insert(AuthenticatedAccount { account: claims.subject });
+    next.run(Request::from_parts(parts, Body::from(body))).await
 }
 
 #[derive(Deserialize)]
@@ -646,6 +725,7 @@ mod tests {
             callback_authorization: None,
             data_dir: directory.to_path_buf(),
             bind: "127.0.0.1:0".parse().unwrap(),
+            public_keys: HashMap::new(),
         };
         AppState::open(config).unwrap()
     }
