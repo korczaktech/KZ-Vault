@@ -144,18 +144,34 @@ impl Storage {
         fs::create_dir_all(&root)?;
         let index_path = root.join("index.redb");
         let rebuild_marker = root.join("index.rebuild");
-        let index_needs_rebuild = !index_path.exists() || rebuild_marker.exists();
+        let mut index_needs_rebuild = !index_path.exists() || rebuild_marker.exists();
         if index_needs_rebuild && !rebuild_marker.exists() {
-            let mut marker = File::create(&rebuild_marker)?;
-            marker.write_all(b"omega-index-rebuild-v1")?;
-            marker.sync_all()?;
-            File::open(&root)?.sync_all()?;
+            persist_index_rebuild_marker(&root, &rebuild_marker)?;
         }
         if rebuild_marker.exists() && index_path.exists() {
             fs::remove_file(&index_path)?;
             File::open(&root)?.sync_all()?;
         }
-        let index = PersistentIndex::open(&index_path)?;
+        let index = match PersistentIndex::open(&index_path) {
+            Ok(index) => index,
+            Err(StorageError::Index(reason))
+                if !index_needs_rebuild && is_recoverable_index_corruption(&reason) =>
+            {
+                let backup_path = root.join("index.redb.corrupt");
+                if backup_path.exists() {
+                    return Err(StorageError::Corrupt(
+                        "indice redb corrompido e backup forense ja existe; intervencao manual necessaria"
+                            .to_owned(),
+                    ));
+                }
+                fs::rename(&index_path, &backup_path)?;
+                File::open(&root)?.sync_all()?;
+                persist_index_rebuild_marker(&root, &rebuild_marker)?;
+                index_needs_rebuild = true;
+                PersistentIndex::open(&index_path)?
+            }
+            Err(error) => return Err(error),
+        };
         let bloom_path = root.join("bloom.bin");
         let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
         if index_needs_rebuild {
@@ -890,6 +906,28 @@ impl Storage {
 
         Ok(payload)
     }
+}
+
+fn persist_index_rebuild_marker(root: &Path, marker_path: &Path) -> Result<(), StorageError> {
+    let mut marker = File::create(marker_path)?;
+    marker.write_all(b"omega-index-rebuild-v1")?;
+    marker.sync_all()?;
+    File::open(root)?.sync_all()?;
+    Ok(())
+}
+
+fn is_recoverable_index_corruption(reason: &str) -> bool {
+    let reason = reason.to_ascii_lowercase();
+    [
+        "corrupt",
+        "checksum",
+        "invalid page",
+        "invalid magic",
+        "malformed database",
+        "damaged database",
+    ]
+    .iter()
+    .any(|marker| reason.contains(marker))
 }
 
 fn clear_gc_tombstones(root: &Path) -> Result<(), StorageError> {
@@ -2009,6 +2047,25 @@ mod tests {
         assert_eq!(recovered.verify_integrity().unwrap().blocks_checked, 0);
         assert!(!pack_path.exists());
         assert!(!tombstone_dir.join("0000000000000001.delete").exists());
+    }
+
+    #[test]
+    fn reconstrui_indice_redb_corrompido_sem_descartar_packfiles() {
+        let directory = tempdir().expect("diretorio temporario");
+        let encrypted = encrypt_chunk(&account(), &master_key(), b"recuperacao de indice corrompido").unwrap();
+        let identifier = encrypted_content_id(&encrypted).unwrap();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            storage.put_encrypted_payload(&account(), &encrypted).unwrap();
+        }
+
+        let index_path = directory.path().join("index.redb");
+        fs::write(&index_path, b"redb-corrompido-intencionalmente").unwrap();
+
+        let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        assert!(recovered.contains_cas(&account(), &identifier).unwrap());
+        assert_eq!(recovered.verify_integrity().unwrap().blocks_checked, 1);
+        assert!(directory.path().join("index.redb.corrupt").exists());
     }
 
     #[test]
