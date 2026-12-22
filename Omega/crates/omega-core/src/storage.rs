@@ -8,9 +8,9 @@ use std::sync::Mutex;
 use crate::bloom::BloomFilter;
 #[cfg(test)]
 use crate::chunking::{ChunkingConfig, stream_content};
-use crate::crypto::{
-    AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypt_chunk, encrypted_content_id,
-};
+use crate::crypto::{CryptoError, encrypted_content_id};
+#[cfg(test)]
+use crate::crypto::{AccountMasterKey, content_id, decrypt_chunk, encrypt_chunk};
 use crate::index::{IndexEntry, PersistentIndex};
 use crate::packfile::{RECORD_HEADER_SIZE, RECORD_MAGIC, RECORD_VERSION, SegmentManager};
 use crate::{AccountId, BlockId};
@@ -228,10 +228,8 @@ impl Storage {
 
         let identifier = content_id(account, master_key, plaintext);
         let cas_key = make_cas_key(account, &identifier);
-        if self.find_cas_block(account, &identifier)?.is_some() {
-            return self
-                .find_cas_block(account, &identifier)?
-                .ok_or(StorageError::NotFound);
+        if let Some(block_id) = self.find_cas_block(account, &identifier)? {
+            return Ok(block_id);
         }
 
         let encrypted = encrypt_chunk(account, master_key, plaintext)?;
