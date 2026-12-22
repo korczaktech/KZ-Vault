@@ -554,12 +554,20 @@ impl LeaseStore {
         let mut removidos = false;
         for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
-            if entry.path().extension().and_then(|extension| extension.to_str()) != Some("corrupt") {
+            if entry
+                .path()
+                .extension()
+                .and_then(|extension| extension.to_str())
+                != Some("corrupt")
+            {
                 continue;
             }
-            let modified = entry.metadata()
+            let modified = entry
+                .metadata()
                 .and_then(|metadata| metadata.modified())
-                .map_err(|error| format!("nao foi possivel verificar idade da lease em quarentena: {error}"))?;
+                .map_err(|error| {
+                    format!("nao foi possivel verificar idade da lease em quarentena: {error}")
+                })?;
             if !quarentena_expirada(modified, agora) {
                 return Err(format!(
                     "lease corrompida em quarentena ainda esta dentro da janela conservadora de 3600 segundos: {}; GC bloqueado",
