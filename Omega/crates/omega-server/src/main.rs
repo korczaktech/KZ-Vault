@@ -180,6 +180,7 @@ struct StoredCommit {
     callback_delivered: bool,
     callback_blocked: bool,
     callback_error: Option<String>,
+}
 
 struct CommitStore {
     root: PathBuf,
