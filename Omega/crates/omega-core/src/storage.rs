@@ -1,9 +1,12 @@
 use std::fs::{self, File};
-use std::io::{self, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
+#[cfg(test)]
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::bloom::BloomFilter;
+#[cfg(test)]
 use crate::chunking::{ChunkingConfig, stream_content};
 use crate::crypto::{
     AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypt_chunk, encrypted_content_id,
@@ -179,18 +182,10 @@ impl Storage {
             .lock()
             .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
         let identifier = encrypted_content_id(encrypted_payload)?;
-        let cas_key = make_cas_key(account, &identifier);
-        let bloom_might_contain = self
-            .bloom
-            .lock()
-            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
-            .contains(&cas_key);
-
-        if bloom_might_contain {
-            if let Some(block_id) = self.index.get_cas(&cas_key)? {
-                return Ok(block_id);
-            }
+        if let Some(block_id) = self.find_cas_block(account, &identifier)? {
+            return Ok(block_id);
         }
+        let cas_key = make_cas_key(account, &identifier);
 
         let encrypted_limit = self.config.max_block_size.checked_add(49).ok_or(
             StorageError::InvalidConfiguration("limite criptografico excedido"),
@@ -211,7 +206,8 @@ impl Storage {
     /// # Errors
     ///
     /// Retorna erro para chave, tamanho, integridade, disco ou indice invalidos.
-    pub fn put_encrypted_chunk(
+    #[cfg(test)]
+    pub(crate) fn put_encrypted_chunk(
         &self,
         account: &AccountId,
         master_key: &AccountMasterKey,
@@ -232,16 +228,10 @@ impl Storage {
 
         let identifier = content_id(account, master_key, plaintext);
         let cas_key = make_cas_key(account, &identifier);
-        let bloom_might_contain = self
-            .bloom
-            .lock()
-            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
-            .contains(&cas_key);
-
-        if bloom_might_contain {
-            if let Some(block_id) = self.index.get_cas(&cas_key)? {
-                return Ok(block_id);
-            }
+        if self.find_cas_block(account, &identifier)?.is_some() {
+            return self
+                .find_cas_block(account, &identifier)?
+                .ok_or(StorageError::NotFound);
         }
 
         let encrypted = encrypt_chunk(account, master_key, plaintext)?;
@@ -263,7 +253,8 @@ impl Storage {
     /// # Errors
     ///
     /// Retorna erro se os limites de chunking forem invalidos ou alguma gravacao falhar.
-    pub fn put_file(
+    #[cfg(test)]
+    pub(crate) fn put_file(
         &self,
         account: &AccountId,
         master_key: &AccountMasterKey,
@@ -281,7 +272,8 @@ impl Storage {
     /// # Errors
     ///
     /// Retorna erro para limites invalidos, falhas de leitura, criptografia ou disco.
-    pub fn put_reader<R: Read>(
+    #[cfg(test)]
+    pub(crate) fn put_reader<R: Read>(
         &self,
         account: &AccountId,
         master_key: &AccountMasterKey,
@@ -312,7 +304,8 @@ impl Storage {
     /// # Errors
     ///
     /// Retorna erro se o bloco nao existir ou se a autenticacao falhar.
-    pub fn get_encrypted_chunk(
+    #[cfg(test)]
+    pub(crate) fn get_encrypted_chunk(
         &self,
         account: &AccountId,
         master_key: &AccountMasterKey,
@@ -329,29 +322,59 @@ impl Storage {
     /// # Errors
     ///
     /// Retorna erro se o Bloom Filter ou o indice persistente falharem.
-    pub fn contains_chunk(
+    #[cfg(test)]
+    pub(crate) fn contains_chunk(
         &self,
         account: &AccountId,
         master_key: &AccountMasterKey,
         plaintext: &[u8],
     ) -> Result<bool, StorageError> {
         let identifier = content_id(account, master_key, plaintext);
-        let key = make_cas_key(account, &identifier);
-        let might_exist = self
-            .bloom
+        self.contains_cas(account, &identifier)
+    }
+
+    /// Confirma a existencia de um identificador CAS derivado no cliente.
+    ///
+    /// A consulta positiva do Bloom e sempre confirmada no indice redb.
+    pub fn contains_cas(
+        &self,
+        account: &AccountId,
+        identifier: &[u8; 32],
+    ) -> Result<bool, StorageError> {
+        Ok(self.find_cas_block(account, identifier)?.is_some())
+    }
+
+    /// Consulta somente a probabilidade de existencia de um identificador CAS.
+    ///
+    /// Um resultado positivo exige confirmacao posterior por contains_cas.
+    pub fn might_contain_cas(
+        &self,
+        account: &AccountId,
+        identifier: &[u8; 32],
+    ) -> Result<bool, StorageError> {
+        let key = make_cas_key(account, identifier);
+        self.bloom
             .lock()
-            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
-            .contains(&key);
-        if !might_exist {
-            return Ok(false);
+            .map(|filter| filter.contains(&key))
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))
+    }
+
+    fn find_cas_block(
+        &self,
+        account: &AccountId,
+        identifier: &[u8; 32],
+    ) -> Result<Option<BlockId>, StorageError> {
+        if !self.might_contain_cas(account, identifier)? {
+            return Ok(None);
         }
-        Ok(self.index.get_cas(&key)?.is_some())
+        self.index.get_cas(&make_cas_key(account, identifier))
     }
 
     /// Consulta somente a probabilidade de existencia no Bloom Filter.
     ///
     /// true significa possivel existencia; a confirmacao exige consultar o indice.
-    pub fn might_contain_chunk(
+    #[cfg(test)]
+    pub(crate) fn might_contain_chunk(
         &self,
         account: &AccountId,
         master_key: &AccountMasterKey,
