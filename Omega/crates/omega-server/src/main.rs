@@ -524,6 +524,7 @@ impl LeaseStore {
             .map_err(|_| "trava de leases indisponivel".to_owned())?;
         let now = unix_now();
         let mut active = HashSet::new();
+        let mut expired = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
             if !entry
@@ -539,7 +540,17 @@ impl LeaseStore {
                 for cas in lease.cas_ids {
                     active.insert((lease.account.clone(), cas));
                 }
+            } else {
+                expired.push(entry.path());
             }
+        }
+        for path in &expired {
+            fs::remove_file(path).map_err(|error| error.to_string())?;
+        }
+        if !expired.is_empty() {
+            File::open(&self.root)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|error| error.to_string())?;
         }
         Ok(active)
     }
