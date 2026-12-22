@@ -2839,14 +2839,14 @@ mod tests {
         let mut primeira = request("POST", "/api/v1/manifests/commit", corpo.clone());
         primeira.headers_mut().insert(
             "idempotency-key",
-            HeaderValue::from_static("corrida-upload-gc-commit-0001"),
+            HeaderValue::from_static("idempotency-test-key-0001"),
         );
         let primeira = build_router(state.clone()).oneshot(primeira).await.unwrap();
         assert_eq!(primeira.status(), StatusCode::CREATED);
         let mut repetida = request("POST", "/api/v1/manifests/commit", corpo);
         repetida.headers_mut().insert(
             "idempotency-key",
-            HeaderValue::from_static("corrida-upload-gc-commit-0001"),
+            HeaderValue::from_static("idempotency-test-key-0001"),
         );
         let repetida = build_router(state.clone()).oneshot(repetida).await.unwrap();
         assert_eq!(repetida.status(), StatusCode::OK);
