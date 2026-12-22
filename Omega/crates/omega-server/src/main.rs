@@ -138,6 +138,7 @@ struct CachedIdentity {
 }
 
 #[derive(Deserialize)]
+#[cfg(not(test))]
 struct IntrospectionResponse {
     valido: bool,
     sujeito: String,
