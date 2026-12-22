@@ -2652,7 +2652,7 @@ mod tests {
     async fn gc_consulta_alpha_em_lotes_e_so_remove_cas_confirmados_orfaos() {
         let directory = tempfile::tempdir().unwrap();
         let account = AccountId::new("conta-teste").unwrap();
-        let master_key = AccountMasterKey::from_bytes([7_u8; 32]);
+        let master_key = AccountMasterKey::new([7_u8; 32]);
         let encrypted = encrypt_chunk(&account, &master_key, b"chunk para gc").unwrap();
         let cas_id = encrypted_content_id(&encrypted).unwrap();
         let cas_hex = hex::encode(cas_id);
