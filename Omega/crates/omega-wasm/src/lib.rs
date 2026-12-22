@@ -37,18 +37,32 @@ fn campo_canonico_valido(valor: &str) -> bool {
     !valor.is_empty() && !valor.contains('\n') && !valor.contains('\r')
 }
 
-fn assinar_conteudo(
-    metodo: &str,
-    caminho: &str,
-    aplicativo: &str,
-    versao: &str,
-    identificador_chave: &str,
-    data: &str,
-    nonce: &str,
-    token: &str,
-    corpo: &[u8],
-    semente_privada: &[u8],
-) -> Result<String, String> {
+struct DadosAssinatura<'a> {
+    metodo: &'a str,
+    caminho: &'a str,
+    aplicativo: &'a str,
+    versao: &'a str,
+    identificador_chave: &'a str,
+    data: &'a str,
+    nonce: &'a str,
+    token: &'a str,
+    corpo: &'a [u8],
+    semente_privada: &'a [u8],
+}
+
+fn assinar_conteudo(dados: DadosAssinatura<'_>) -> Result<String, String> {
+    let DadosAssinatura {
+        metodo,
+        caminho,
+        aplicativo,
+        versao,
+        identificador_chave,
+        data,
+        nonce,
+        token,
+        corpo,
+        semente_privada,
+    } = dados;
     for campo in [
         metodo,
         caminho,
@@ -81,6 +95,7 @@ fn assinar_conteudo(
     Ok(BASE64.encode(chave.sign(canonico.as_bytes()).to_bytes()))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[wasm_bindgen]
 pub fn assinar_requisicao(
     metodo: &str,
@@ -101,18 +116,18 @@ pub fn assinar_requisicao(
         return Err(JsValue::from_str("relogio do navegador invalido"));
     }
     let data = (instante.floor() as u64).to_string();
-    let assinatura = assinar_conteudo(
+    let assinatura = assinar_conteudo(DadosAssinatura {
         metodo,
         caminho,
         aplicativo,
         versao,
         identificador_chave,
-        &data,
-        &nonce,
+        data: &data,
+        nonce: &nonce,
         token,
         corpo,
         semente_privada,
-    )
+    })
     .map_err(|error| JsValue::from_str(&error))?;
     let cabecalhos = CabecalhosAssinados {
         authorization: format!("Bearer {token}"),
@@ -318,18 +333,18 @@ mod tests {
         let body = br#"{"chunks":["abc"]}"#;
         let date = "1800000000";
         let nonce = "0123456789abcdef0123456789abcdef";
-        let signature_text = super::assinar_conteudo(
-            "POST",
-            "/api/v1/chunks/probe?lote=1",
-            "vault",
-            "1.0.0",
-            "vault-key-01",
-            date,
+        let signature_text = super::assinar_conteudo(super::DadosAssinatura {
+            metodo: "POST",
+            caminho: "/api/v1/chunks/probe?lote=1",
+            aplicativo: "vault",
+            versao: "1.0.0",
+            identificador_chave: "vault-key-01",
+            data: date,
             nonce,
             token,
-            body,
-            &seed,
-        )
+            corpo: body,
+            semente_privada: &seed,
+        })
         .unwrap();
         let signature_bytes = BASE64.decode(signature_text).unwrap();
         let signature = Signature::from_slice(&signature_bytes).unwrap();
@@ -349,18 +364,18 @@ mod tests {
 
     #[test]
     fn rejeita_semente_ed25519_com_tamanho_incorreto() {
-        let resultado = super::assinar_conteudo(
-            "GET",
-            "/health",
-            "vault",
-            "1.0.0",
-            "vault-key-01",
-            "1800000000",
-            "0123456789abcdef",
-            "jwt",
-            b"",
-            &[1_u8; 31],
-        );
+        let resultado = super::assinar_conteudo(super::DadosAssinatura {
+            metodo: "GET",
+            caminho: "/health",
+            aplicativo: "vault",
+            versao: "1.0.0",
+            identificador_chave: "vault-key-01",
+            data: "1800000000",
+            nonce: "0123456789abcdef",
+            token: "jwt",
+            corpo: b"",
+            semente_privada: &[1_u8; 31],
+        });
         assert!(resultado.is_err());
     }
 
