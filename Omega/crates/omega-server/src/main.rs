@@ -1990,14 +1990,14 @@ mod tests {
             "file_id":"arquivo-1","file_name":"teste.bin","content_type":"application/octet-stream","size":19,
             "chunks":[{"cas_id":cas,"offset":0,"length":19}]
         }});
-        let mut first = request(
+        let first = request(
             "POST",
             "/api/v1/manifests/commit",
             serde_json::to_vec(&manifest).unwrap(),
         );
         let first_response = build_router(state.clone()).oneshot(first).await.unwrap();
         assert_eq!(first_response.status(), StatusCode::CREATED);
-        let mut second = request(
+        let second = request(
             "POST",
             "/api/v1/manifests/commit",
             serde_json::to_vec(&manifest).unwrap(),
@@ -2014,7 +2014,7 @@ mod tests {
             "file_id":"arquivo-2","file_name":"teste.bin","content_type":"application/octet-stream","size":4,
             "chunks":[{"cas_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","offset":0,"length":4}]
         }});
-        let mut request = request(
+        let request = request(
             "POST",
             "/api/v1/manifests/commit",
             serde_json::to_vec(&manifest).unwrap(),
