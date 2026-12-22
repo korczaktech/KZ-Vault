@@ -480,23 +480,36 @@ impl Storage {
         Ok(())
     }
 
-    /// Valida todos os registros indexados e a consistencia do indice CAS.
+    /// Valida os registros fisicos e o mapeamento CAS nos dois sentidos.
     pub fn verify_integrity(&self) -> Result<IntegrityReport, StorageError> {
         let entries = self.index.block_entries()?;
         let mut known_blocks = HashMap::new();
+        let mut expected_cas = HashMap::new();
+        let mut blocks_checked = 0;
+
         for (key, _) in &entries {
             let (account, block_id) = decode_block_key(key)?;
             known_blocks.insert(*block_id.as_bytes(), account);
         }
-        let mut blocks_checked = 0;
-        for (key, _) in entries {
-            let (account, block_id) = decode_block_key(&key)?;
-            self.get(&account, block_id)?;
+
+        for (key, _) in &entries {
+            let (account, block_id) = decode_block_key(key)?;
+            let payload = self.get(&account, block_id)?;
+            if let Ok(identifier) = encrypted_content_id(&payload) {
+                let cas_key = make_cas_key(&account, &identifier);
+                if expected_cas.insert(cas_key, *block_id.as_bytes()).is_some() {
+                    return Err(StorageError::Corrupt(
+                        "mais de um bloco indexado representa o mesmo CAS".to_owned(),
+                    ));
+                }
+            }
             blocks_checked += 1;
         }
+
         let cas_entries = self.index.cas_entries()?;
+        let mut observed_cas = HashMap::new();
         for (key, block_id) in &cas_entries {
-            let (account, _) = decode_cas_key(key)?;
+            let (account, identifier) = decode_cas_key(key)?;
             let Some(block_account) = known_blocks.get(block_id) else {
                 return Err(StorageError::Corrupt(
                     "entrada CAS referencia bloco inexistente".to_owned(),
@@ -507,7 +520,26 @@ impl Storage {
                     "entrada CAS atravessa namespace de conta".to_owned(),
                 ));
             }
+            let expected_block = expected_cas.get(key).ok_or_else(|| {
+                StorageError::Corrupt("entrada CAS nao corresponde ao payload cifrado".to_owned())
+            })?;
+            if expected_block != block_id {
+                return Err(StorageError::Corrupt(
+                    "entrada CAS aponta para bloco diferente do CAS calculado".to_owned(),
+                ));
+            }
+            observed_cas.insert(key.clone(), *block_id);
+            let _ = identifier;
         }
+
+        if observed_cas.len() != expected_cas.len()
+            || expected_cas.iter().any(|(key, block)| observed_cas.get(key) != Some(block))
+        {
+            return Err(StorageError::Corrupt(
+                "mapeamento CAS ausente ou divergente em relacao aos blocos".to_owned(),
+            ));
+        }
+
         Ok(IntegrityReport {
             blocks_checked,
             cas_entries_checked: cas_entries.len(),
