@@ -141,7 +141,7 @@ API HTTP, manifestos, validacao de arquivos, `409 MissingChunks`, commit idempot
 
 ## Fase 3 — Protocolo e integracao
 
-O servidor Axum expoe as rotas documentadas em `PROTOCOLO-HTTP.md`. Todas as rotas de dados exigem JWT HS256 do Alpha Core e assinatura Ed25519 no formato `ALPHA-CORE-REQUEST-V1`; o sujeito autenticado define o namespace da conta. O servidor valida assinatura, emissor, audiencia, expiracao, identificador de chave, permissao e nonce. Chaves publicas sao carregadas de `OMEGA_PUBLIC_KEYS_JSON`.
+O servidor Axum expoe as rotas documentadas em `PROTOCOLO-HTTP.md`. Todas as rotas de dados exigem JWT do Alpha Core e assinatura Ed25519 no formato `ALPHA-CORE-REQUEST-V1`; o sujeito autenticado define o namespace da conta. O Omega valida a assinatura e o nonce localmente, e consulta o endpoint de introspeccao do Alpha Core para validar emissor, audiencia, expiracao, versao, chave, permissoes e revogacao. O cache local de introspeccao dura no maximo 30 segundos. Chaves publicas de clientes sao carregadas de `OMEGA_PUBLIC_KEYS_JSON`; o segredo HS256 permanece exclusivamente no Alpha Core.
 
 O envio recebe exclusivamente payload cifrado pelo WASM. O cliente calcula o CAS, consulta `POST /api/v1/chunks/probe` e envia somente os payloads ausentes por `PUT /api/v1/chunks/{cas_id}`. A leitura por CAS devolve ciphertext opaco.
 
@@ -151,4 +151,4 @@ O commit e persistido atomicamente por conta e `Idempotency-Key`. Uma repeticao 
 
 Depois da persistencia local, o callback assinado e enviado ao Alpha Core em `POST /api/v1/armazenamento/commits`. O Alpha Core armazena metadados em `commits_omega` com indice unico por conta e chave. O worker do Omega repete falhas de rede, 429 e 5xx com backoff exponencial limitado a 60 segundos; o estado de entrega e persistido para retomada apos reinicializacao. O cliente pode chamar `POST /api/v1/commits/{key}/notify` para antecipar uma tentativa.
 
-A identidade de servico do callback usa chave Ed25519 propria, registrada no Alpha Core, e JWT com `gateway:acessar` e `omega:commit:all`. O manifesto e metadados atravessam o Control Plane; os bytes dos chunks e as chaves mestras nao.
+A identidade de servico do callback e da introspeccao usa chave Ed25519 propria, registrada no Alpha Core, e JWT emitido pela rota administrativa de provisionamento com `gateway:acessar`, `omega:commit:all` e `omega:auth:validate`. O manifesto e metadados atravessam o Control Plane; os bytes dos chunks e as chaves mestras nao.
