@@ -1,6 +1,5 @@
 name: Omega CI
 # Validacao de API, autenticacao e integracao Alpha Core da Fase 3
-# Diagnostico temporario dos limites Send do middleware
 
 on:
   push:
@@ -51,10 +50,6 @@ jobs:
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Diagnose compiler types
-        if: failure()
-        run: find target/debug/deps -maxdepth 1 -name "*.long-type-*.txt" -print -exec cat {} \;
 
       - name: Run tests
         run: cargo test --workspace
