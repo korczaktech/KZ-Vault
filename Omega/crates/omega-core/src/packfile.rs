@@ -100,6 +100,14 @@ impl SegmentManager {
         Ok((segment.id, offset))
     }
 
+    pub(crate) fn seal_active(&mut self) -> io::Result<()> {
+        if let Some(segment) = self.active.take() {
+            segment.file.sync_all()?;
+            File::open(&self.directory)?.sync_all()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn active_segment_id(&self) -> Option<u64> {
         self.active.as_ref().map(|segment| segment.id)
     }
