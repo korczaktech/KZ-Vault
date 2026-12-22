@@ -407,8 +407,8 @@ async fn authenticate(
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned)
     };
-    let Some(token) = header("authorization")
-        .and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
+    let Some(token) =
+        header("authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
     else {
         return error_response(
             StatusCode::UNAUTHORIZED,
@@ -417,64 +417,145 @@ async fn authenticate(
         );
     };
     let Some(application) = header("x-aplicativo") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-aplicativo obrigatorio");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-aplicativo obrigatorio",
+        );
     };
     let Some(version) = header("x-versao-aplicativo") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-versao-aplicativo obrigatorio");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-versao-aplicativo obrigatorio",
+        );
     };
     let Some(key_id) = header("x-chave-id") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-chave-id obrigatorio");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-chave-id obrigatorio",
+        );
     };
     let Some(date_text) = header("x-data-assinatura") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-data-assinatura obrigatorio");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-data-assinatura obrigatorio",
+        );
     };
     let Some(nonce) = header("x-nonce") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-nonce obrigatorio");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-nonce obrigatorio",
+        );
     };
     let Some(signature_text) = header("x-assinatura") else {
-        return error_response(StatusCode::BAD_REQUEST, "cabecalho_obrigatorio", "x-assinatura obrigatoria");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cabecalho_obrigatorio",
+            "x-assinatura obrigatoria",
+        );
     };
     let signature_version = header("x-versao-assinatura").unwrap_or_else(|| "0".to_owned());
     let date = match date_text.parse::<i64>() {
         Ok(value) => value,
-        Err(_) => return error_response(StatusCode::BAD_REQUEST, "data_assinatura_invalida", "Data de assinatura invalida"),
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "data_assinatura_invalida",
+                "Data de assinatura invalida",
+            );
+        }
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |value| value.as_secs() as i64);
     if date.abs_diff(now) > 300 {
-        return error_response(StatusCode::UNAUTHORIZED, "assinatura_fora_da_validade", "Assinatura fora da janela de cinco minutos");
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "assinatura_fora_da_validade",
+            "Assinatura fora da janela de cinco minutos",
+        );
     }
     if !(16..=128).contains(&nonce.len())
-        || !nonce.bytes().all(|value| value.is_ascii_alphanumeric() || value == b'-' || value == b'_')
+        || !nonce
+            .bytes()
+            .all(|value| value.is_ascii_alphanumeric() || value == b'-' || value == b'_')
     {
-        return error_response(StatusCode::BAD_REQUEST, "nonce_invalido", "Nonce deve conter 16 a 128 caracteres ASCII");
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "nonce_invalido",
+            "Nonce deve conter 16 a 128 caracteres ASCII",
+        );
     }
     if signature_version != "1" {
-        return error_response(StatusCode::UPGRADE_REQUIRED, "versao_assinatura_incompativel", "Somente assinatura Alpha Core versao 1 e aceita");
+        return error_response(
+            StatusCode::UPGRADE_REQUIRED,
+            "versao_assinatura_incompativel",
+            "Somente assinatura Alpha Core versao 1 e aceita",
+        );
     }
-    let Some(encoded_key) = state.config.public_keys.get(&application).and_then(|keys| keys.get(&key_id)) else {
-        return error_response(StatusCode::FORBIDDEN, "chave_nao_cadastrada", "Chave publica nao cadastrada no Omega");
+    let Some(encoded_key) = state
+        .config
+        .public_keys
+        .get(&application)
+        .and_then(|keys| keys.get(&key_id))
+    else {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "chave_nao_cadastrada",
+            "Chave publica nao cadastrada no Omega",
+        );
     };
     let public_key_bytes = match BASE64.decode(encoded_key) {
         Ok(bytes) if bytes.len() == 32 => bytes,
-        _ => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "chave_publica_invalida", "Configuracao de chave publica invalida"),
+        _ => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "chave_publica_invalida",
+                "Configuracao de chave publica invalida",
+            );
+        }
     };
     let mut public_key = [0_u8; 32];
     public_key.copy_from_slice(&public_key_bytes);
     let verifying_key = match VerifyingKey::from_bytes(&public_key) {
         Ok(key) => key,
-        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "chave_publica_invalida", "Chave Ed25519 invalida"),
+        Err(_) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "chave_publica_invalida",
+                "Chave Ed25519 invalida",
+            );
+        }
     };
     let signature_bytes = match BASE64.decode(signature_text) {
         Ok(bytes) => bytes,
-        Err(_) => return error_response(StatusCode::UNAUTHORIZED, "assinatura_invalida", "Assinatura em Base64 invalida"),
+        Err(_) => {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "assinatura_invalida",
+                "Assinatura em Base64 invalida",
+            );
+        }
     };
     let signature = match Signature::from_slice(&signature_bytes) {
         Ok(signature) => signature,
-        Err(_) => return error_response(StatusCode::UNAUTHORIZED, "assinatura_invalida", "Assinatura Ed25519 invalida"),
+        Err(_) => {
+            return error_response(
+                StatusCode::UNAUTHORIZED,
+                "assinatura_invalida",
+                "Assinatura Ed25519 invalida",
+            );
+        }
     };
-    let path = parts.uri.path_and_query().map(|value| value.as_str()).unwrap_or(parts.uri.path());
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|value| value.as_str())
+        .unwrap_or(parts.uri.path());
     let body_hash = hex::encode(Sha256::digest(&body));
     let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
     let canonical = format!(
@@ -489,18 +570,38 @@ async fn authenticate(
         token_hash,
         body_hash
     );
-    if verifying_key.verify_strict(canonical.as_bytes(), &signature).is_err() {
-        return error_response(StatusCode::UNAUTHORIZED, "assinatura_invalida", "Assinatura digital da requisicao recusada");
+    if verifying_key
+        .verify_strict(canonical.as_bytes(), &signature)
+        .is_err()
+    {
+        return error_response(
+            StatusCode::UNAUTHORIZED,
+            "assinatura_invalida",
+            "Assinatura digital da requisicao recusada",
+        );
     }
 
     let nonce_key = format!("{application}:{key_id}:{nonce}");
     let mut nonces = match state.nonces.lock() {
         Ok(nonces) => nonces,
-        Err(_) => return error_response(StatusCode::SERVICE_UNAVAILABLE, "nonce_indisponivel", "Controle de repeticao indisponivel"),
+        Err(_) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "nonce_indisponivel",
+                "Controle de repeticao indisponivel",
+            );
+        }
     };
     nonces.retain(|_, expiration| *expiration > now as u64);
-    if nonces.insert(nonce_key, now.saturating_add(600) as u64).is_some() {
-        return error_response(StatusCode::CONFLICT, "requisicao_repetida", "Nonce ja utilizado");
+    if nonces
+        .insert(nonce_key, now.saturating_add(600) as u64)
+        .is_some()
+    {
+        return error_response(
+            StatusCode::CONFLICT,
+            "requisicao_repetida",
+            "Nonce ja utilizado",
+        );
     }
     drop(nonces);
 
@@ -508,37 +609,60 @@ async fn authenticate(
     let cached = {
         let mut cache = match state.token_cache.lock() {
             Ok(cache) => cache,
-            Err(_) => return error_response(StatusCode::SERVICE_UNAVAILABLE, "cache_identidade_indisponivel", "Cache de identidade indisponivel"),
+            Err(_) => {
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "cache_identidade_indisponivel",
+                    "Cache de identidade indisponivel",
+                );
+            }
         };
         cache.retain(|_, identity| identity.expires_at > now as u64);
         cache.get(&token_hash).cloned()
     };
     let cached = match cached {
         Some(identity) => identity,
-        None => match introspect_client_token(&state, &token, &application, &version, &key_id).await {
-            Ok(identity) => {
-                if let Ok(mut cache) = state.token_cache.lock() {
-                    cache.insert(token_hash, identity.clone());
+        None => {
+            match introspect_client_token(&state, &token, &application, &version, &key_id).await {
+                Ok(identity) => {
+                    if let Ok(mut cache) = state.token_cache.lock() {
+                        cache.insert(token_hash, identity.clone());
+                    }
+                    identity
                 }
-                identity
+                Err(IntrospectionError::Rejected) => {
+                    return error_response(
+                        StatusCode::UNAUTHORIZED,
+                        "token_invalido",
+                        "Alpha Core recusou o token do cliente",
+                    );
+                }
+                Err(IntrospectionError::Unavailable(message)) => {
+                    eprintln!("Omega: introspeccao Alpha Core indisponivel: {message}");
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "alpha_core_indisponivel",
+                        "Nao foi possivel validar a identidade no Alpha Core",
+                    );
+                }
             }
-            Err(IntrospectionError::Rejected) => {
-                return error_response(StatusCode::UNAUTHORIZED, "token_invalido", "Alpha Core recusou o token do cliente");
-            }
-            Err(IntrospectionError::Unavailable(message)) => {
-                eprintln!("Omega: introspeccao Alpha Core indisponivel: {message}");
-                return error_response(StatusCode::SERVICE_UNAVAILABLE, "alpha_core_indisponivel", "Nao foi possivel validar a identidade no Alpha Core");
-            }
-        },
+        }
     };
     let identity = cached.identity;
     if identity.application != application
         || identity.key_id != key_id
         || !identity.permissions.iter().any(|permission| {
-            matches!(permission.as_str(), "omega:acessar" | "vault:acessar" | "gateway:acessar" | "admin:*")
+            matches!(
+                permission.as_str(),
+                "omega:acessar" | "vault:acessar" | "gateway:acessar" | "admin:*"
+            )
         })
     {
-        return error_response(StatusCode::FORBIDDEN, "permissao_insuficiente", "Identidade ou permissao nao autorizada para Omega");
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "permissao_insuficiente",
+            "Identidade ou permissao nao autorizada para Omega",
+        );
     }
     parts.extensions.insert(identity);
     next.run(Request::from_parts(parts, Body::from(body))).await
@@ -603,9 +727,13 @@ async fn introspect_client_token(
         &body,
     )
     .map_err(IntrospectionError::Unavailable)?;
-    let response = state.http
+    let response = state
+        .http
         .post(&state.config.introspection_url)
-        .header(AUTHORIZATION, format!("Bearer {}", state.config.callback_token))
+        .header(
+            AUTHORIZATION,
+            format!("Bearer {}", state.config.callback_token),
+        )
         .header("x-aplicativo", &state.config.callback_application)
         .header("x-versao-aplicativo", &state.config.callback_version)
         .header("x-chave-id", &state.config.callback_key_id)
@@ -622,7 +750,10 @@ async fn introspect_client_token(
         return Err(IntrospectionError::Rejected);
     }
     if !response.status().is_success() {
-        return Err(IntrospectionError::Unavailable(format!("HTTP {}", response.status())));
+        return Err(IntrospectionError::Unavailable(format!(
+            "HTTP {}",
+            response.status()
+        )));
     }
     let result = response
         .json::<IntrospectionResponse>()
@@ -670,9 +801,7 @@ fn assinatura_servico(
     let token_hash = hex::encode(Sha256::digest(config.callback_token.as_bytes()));
     let canonical = format!(
         "ALPHA-CORE-REQUEST-V1\n{method}\n{path}\n{}\n{}\n{}\n{date}\n{nonce}\n{token_hash}\n{body_hash}",
-        config.callback_application,
-        config.callback_version,
-        config.callback_key_id
+        config.callback_application, config.callback_version, config.callback_key_id
     );
     let signing_key = SigningKey::from_bytes(&config.callback_signing_key);
     let signature = BASE64.encode(signing_key.sign(canonical.as_bytes()).to_bytes());
