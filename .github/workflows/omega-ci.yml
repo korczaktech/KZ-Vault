@@ -1,5 +1,6 @@
 name: Omega CI
 # Validacao de API, autenticacao e integracao Alpha Core da Fase 3
+# Diagnostico temporario dos limites Send do middleware
 
 on:
   push:
