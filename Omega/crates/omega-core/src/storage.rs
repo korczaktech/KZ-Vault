@@ -147,12 +147,12 @@ impl Storage {
     /// # Errors
     ///
     /// Retorna erro para limites invalidos, falhas de disco ou falhas no indice.
-    pub fn put(&self, account: &AccountId, payload: &[u8]) -> Result<BlockId, StorageError> {
+    pub(crate) fn put(&self, account: &AccountId, payload: &[u8]) -> Result<BlockId, StorageError> {
         let _guard = self
             .write_lock
             .lock()
             .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
-        self.write_payload(account, payload, None)
+        self.write_payload(account, payload, None, self.config.max_block_size)
     }
 
     /// Cifra e persiste um chunk, reutilizando o bloco CAS quando ele ja existe.
@@ -181,7 +181,7 @@ impl Storage {
             ));
         }
 
-        let identifier = content_id(master_key, plaintext);
+        let identifier = content_id(account, master_key, plaintext);
         let cas_key = make_cas_key(account, &identifier);
         let bloom_might_contain = self
             .bloom
@@ -195,8 +195,9 @@ impl Storage {
             }
         }
 
-        let encrypted = encrypt_chunk(master_key, plaintext)?;
-        let block_id = self.write_payload(account, &encrypted, Some(&cas_key))?;
+        let encrypted = encrypt_chunk(account, master_key, plaintext)?;
+        let encrypted_limit = self.config.max_block_size.checked_add(49).ok_or(StorageError::InvalidConfiguration("limite criptografico excedido"))?;
+        let block_id = self.write_payload(account, &encrypted, Some(&cas_key), encrypted_limit)?;
         self.bloom
             .lock()
             .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
@@ -245,7 +246,7 @@ impl Storage {
         block_id: BlockId,
     ) -> Result<Vec<u8>, StorageError> {
         let encrypted = self.get(account, block_id)?;
-        decrypt_chunk(master_key, &encrypted).map_err(StorageError::from)
+        decrypt_chunk(account, master_key, &encrypted).map_err(StorageError::from)
     }
 
     /// Verifica a existencia exata de um chunk usando Bloom e o indice CAS.
@@ -261,7 +262,7 @@ impl Storage {
         master_key: &AccountMasterKey,
         plaintext: &[u8],
     ) -> Result<bool, StorageError> {
-        let identifier = content_id(master_key, plaintext);
+        let identifier = content_id(account, master_key, plaintext);
         let key = make_cas_key(account, &identifier);
         let might_exist = self
             .bloom
@@ -283,7 +284,7 @@ impl Storage {
         master_key: &AccountMasterKey,
         plaintext: &[u8],
     ) -> Result<bool, StorageError> {
-        let identifier = content_id(master_key, plaintext);
+        let identifier = content_id(account, master_key, plaintext);
         let key = make_cas_key(account, &identifier);
         self.bloom
             .lock()
@@ -322,12 +323,13 @@ impl Storage {
         account: &AccountId,
         payload: &[u8],
         cas_key: Option<&[u8]>,
+        max_payload_size: u64,
     ) -> Result<BlockId, StorageError> {
         let payload_len = u64::try_from(payload.len())
             .map_err(|_| StorageError::InvalidConfiguration("bloco grande demais"))?;
-        if payload_len > self.config.max_block_size {
+        if payload_len > max_payload_size {
             return Err(StorageError::InvalidConfiguration(
-                "bloco excede max_block_size",
+                "bloco excede o limite de payload",
             ));
         }
 
@@ -382,7 +384,7 @@ impl Storage {
     pub fn get(&self, account: &AccountId, block_id: BlockId) -> Result<Vec<u8>, StorageError> {
         let key = make_index_key(account, block_id);
         let entry = self.index.get(&key)?.ok_or(StorageError::NotFound)?;
-        if entry.payload_len > self.config.max_block_size {
+        if entry.payload_len > self.config.max_block_size.saturating_add(49) {
             return Err(StorageError::Corrupt(
                 "tamanho registrado excede o limite configurado".to_owned(),
             ));

@@ -2,6 +2,8 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use zeroize::Zeroize;
 
+use crate::AccountId;
+
 const FORMAT_VERSION: u8 = 1;
 const CONTENT_ID_SIZE: usize = 32;
 const NONCE_SIZE: usize = 12;
@@ -72,9 +74,9 @@ impl std::error::Error for CryptoError {}
 
 /// Identificador CAS deterministico, isolado pela chave mestra da conta.
 #[must_use]
-pub fn content_id(master_key: &AccountMasterKey, plaintext: &[u8]) -> [u8; 32] {
+pub fn content_id(account: &AccountId, master_key: &AccountMasterKey, plaintext: &[u8]) -> [u8; 32] {
     let plaintext_hash = blake3::hash(plaintext);
-    keyed_digest(master_key, CONTENT_CONTEXT, plaintext_hash.as_bytes())
+    keyed_digest(account, master_key, CONTENT_CONTEXT, plaintext_hash.as_bytes())
 }
 
 /// Cifra um chunk no formato versionado do Omega.
@@ -82,12 +84,13 @@ pub fn content_id(master_key: &AccountMasterKey, plaintext: &[u8]) -> [u8; 32] {
 /// A chamada deve ocorrer somente depois de consultar o CAS da conta. Um CAS
 /// existente deve ser reutilizado em vez de cifrar novamente o mesmo conteudo.
 pub fn encrypt_chunk(
+    account: &AccountId,
     master_key: &AccountMasterKey,
     plaintext: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    let id = content_id(master_key, plaintext);
-    let mut key = keyed_digest(master_key, KEY_CONTEXT, &id);
-    let mut nonce_digest = keyed_digest(master_key, NONCE_CONTEXT, &id);
+    let id = content_id(account, master_key, plaintext);
+    let mut key = keyed_digest(account, master_key, KEY_CONTEXT, &id);
+    let mut nonce_digest = keyed_digest(account, master_key, NONCE_CONTEXT, &id);
     let nonce = &nonce_digest[..NONCE_SIZE];
     let aad = associated_data(&id);
 
@@ -112,6 +115,7 @@ pub fn encrypt_chunk(
 
 /// Decifra um chunk e verifica novamente o identificador CAS.
 pub fn decrypt_chunk(
+    account: &AccountId,
     master_key: &AccountMasterKey,
     encrypted: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
@@ -125,8 +129,8 @@ pub fn decrypt_chunk(
     let id: [u8; CONTENT_ID_SIZE] = encrypted[1..HEADER_SIZE]
         .try_into()
         .map_err(|_| CryptoError::InvalidFormat)?;
-    let mut key = keyed_digest(master_key, KEY_CONTEXT, &id);
-    let mut nonce_digest = keyed_digest(master_key, NONCE_CONTEXT, &id);
+    let mut key = keyed_digest(account, master_key, KEY_CONTEXT, &id);
+    let mut nonce_digest = keyed_digest(account, master_key, NONCE_CONTEXT, &id);
     let nonce = &nonce_digest[..NONCE_SIZE];
     let aad = associated_data(&id);
 
@@ -142,15 +146,17 @@ pub fn decrypt_chunk(
     nonce_digest.zeroize();
     let plaintext = result.map_err(|_| CryptoError::AuthenticationFailed)?;
 
-    if content_id(master_key, &plaintext) != id {
+    if content_id(account, master_key, &plaintext) != id {
         return Err(CryptoError::ContentIdMismatch);
     }
 
     Ok(plaintext)
 }
 
-fn keyed_digest(master_key: &AccountMasterKey, domain: &[u8], input: &[u8]) -> [u8; 32] {
+fn keyed_digest(account: &AccountId, master_key: &AccountMasterKey, domain: &[u8], input: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_keyed(master_key.as_bytes());
+    hasher.update(&(account.as_bytes().len() as u64).to_be_bytes());
+    hasher.update(account.as_bytes());
     hasher.update(domain);
     hasher.update(input);
     *hasher.finalize().as_bytes()
@@ -166,6 +172,9 @@ fn associated_data(content_id: &[u8; 32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypt_chunk};
+    use crate::AccountId;
+
+    fn account() -> AccountId { AccountId::new("conta-a").expect("conta valida") }
 
     fn key() -> AccountMasterKey {
         AccountMasterKey::new([7_u8; 32])
@@ -175,9 +184,9 @@ mod tests {
     fn cifra_e_decifra_chunk() {
         let master = key();
         let plaintext = b"conteudo confidencial";
-        let encrypted = encrypt_chunk(&master, plaintext).expect("cifragem");
+        let encrypted = encrypt_chunk(&account(), &master, plaintext).expect("cifragem");
         assert_eq!(
-            decrypt_chunk(&master, &encrypted).expect("decifragem"),
+            decrypt_chunk(&account(), &master, &encrypted).expect("decifragem"),
             plaintext
         );
     }
@@ -185,8 +194,8 @@ mod tests {
     #[test]
     fn derivacao_e_deterministica_para_o_mesmo_conteudo() {
         let master = key();
-        let first = encrypt_chunk(&master, b"mesmo chunk").expect("primeira cifragem");
-        let second = encrypt_chunk(&master, b"mesmo chunk").expect("segunda cifragem");
+        let first = encrypt_chunk(&account(), &master, b"mesmo chunk").expect("primeira cifragem");
+        let second = encrypt_chunk(&account(), &master, b"mesmo chunk").expect("segunda cifragem");
         assert_eq!(first, second);
     }
 
@@ -195,28 +204,39 @@ mod tests {
         let first = key();
         let second = AccountMasterKey::new([8_u8; 32]);
         assert_ne!(
-            content_id(&first, b"mesmo conteudo"),
-            content_id(&second, b"mesmo conteudo")
+            content_id(&account(), &first, b"mesmo conteudo"),
+            content_id(&account(), &second, b"mesmo conteudo")
         );
     }
 
     #[test]
+    fn contas_diferentes_derivam_identificadores_e_cifras_diferentes_com_a_mesma_chave() {
+        let master = key();
+        let first = AccountId::new("conta-a").expect("conta");
+        let second = AccountId::new("conta-b").expect("conta");
+        assert_ne!(content_id(&first, &master, b"mesmo conteudo"), content_id(&second, &master, b"mesmo conteudo"));
+        assert_ne!(encrypt_chunk(&first, &master, b"mesmo conteudo").expect("cifra"), encrypt_chunk(&second, &master, b"mesmo conteudo").expect("cifra"));
+        let encrypted = encrypt_chunk(&first, &master, b"mesmo conteudo").expect("cifra");
+        assert_eq!(decrypt_chunk(&second, &master, &encrypted), Err(CryptoError::AuthenticationFailed));
+    }
+
+    #[test]
     fn chave_incorreta_nao_decifra() {
-        let encrypted = encrypt_chunk(&key(), b"segredo").expect("cifragem");
+        let encrypted = encrypt_chunk(&account(), &key(), b"segredo").expect("cifragem");
         let wrong_key = AccountMasterKey::new([9_u8; 32]);
         assert_eq!(
-            decrypt_chunk(&wrong_key, &encrypted),
+            decrypt_chunk(&account(), &wrong_key, &encrypted),
             Err(CryptoError::AuthenticationFailed)
         );
     }
 
     #[test]
     fn rejeita_payload_alterado() {
-        let mut encrypted = encrypt_chunk(&key(), b"segredo").expect("cifragem");
+        let mut encrypted = encrypt_chunk(&account(), &key(), b"segredo").expect("cifragem");
         let last = encrypted.len() - 1;
         encrypted[last] ^= 0x80;
         assert_eq!(
-            decrypt_chunk(&key(), &encrypted),
+            decrypt_chunk(&account(), &key(), &encrypted),
             Err(CryptoError::AuthenticationFailed)
         );
     }
@@ -224,7 +244,7 @@ mod tests {
     #[test]
     fn rejeita_formato_curto() {
         assert_eq!(
-            decrypt_chunk(&key(), &[1, 2, 3]),
+            decrypt_chunk(&account(), &key(), &[1, 2, 3]),
             Err(CryptoError::InvalidFormat)
         );
     }
