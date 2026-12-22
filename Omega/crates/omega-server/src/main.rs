@@ -2654,12 +2654,17 @@ mod tests {
                 "offset":0,
                 "length":7
             }]
-        })).unwrap();
-        let (commit, created) = commits.persist("conta-pendente", "commit-pendente-0001", manifest).unwrap();
+        }))
+        .unwrap();
+        let (commit, created) = commits
+            .persist("conta-pendente", "commit-pendente-0001", manifest)
+            .unwrap();
         assert!(created);
         let esperado = ("conta-pendente".to_owned(), "a".repeat(64));
         assert!(commits.pending_references().unwrap().contains(&esperado));
-        commits.mark_blocked(&commit, "callback pendente".to_owned()).unwrap();
+        commits
+            .mark_blocked(&commit, "callback pendente".to_owned())
+            .unwrap();
         assert!(commits.pending_references().unwrap().contains(&esperado));
         commits.mark_delivered(&commit).unwrap();
         assert!(!commits.pending_references().unwrap().contains(&esperado));
