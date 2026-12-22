@@ -1655,25 +1655,45 @@ mod tests {
         else {
             return StatusCode::UNAUTHORIZED;
         };
-        let Some(application) = headers.get("x-aplicativo").and_then(|value| value.to_str().ok()) else {
+        let Some(application) = headers
+            .get("x-aplicativo")
+            .and_then(|value| value.to_str().ok())
+        else {
             return StatusCode::BAD_REQUEST;
         };
-        let Some(version) = headers.get("x-versao-aplicativo").and_then(|value| value.to_str().ok()) else {
+        let Some(version) = headers
+            .get("x-versao-aplicativo")
+            .and_then(|value| value.to_str().ok())
+        else {
             return StatusCode::BAD_REQUEST;
         };
-        let Some(key_id) = headers.get("x-chave-id").and_then(|value| value.to_str().ok()) else {
+        let Some(key_id) = headers
+            .get("x-chave-id")
+            .and_then(|value| value.to_str().ok())
+        else {
             return StatusCode::BAD_REQUEST;
         };
-        let Some(date) = headers.get("x-data-assinatura").and_then(|value| value.to_str().ok()) else {
+        let Some(date) = headers
+            .get("x-data-assinatura")
+            .and_then(|value| value.to_str().ok())
+        else {
             return StatusCode::BAD_REQUEST;
         };
-        let Some(nonce) = headers.get("x-nonce").and_then(|value| value.to_str().ok()) else {
+        let Some(nonce) = headers
+            .get("x-nonce")
+            .and_then(|value| value.to_str().ok())
+        else {
             return StatusCode::BAD_REQUEST;
         };
-        let Some(signature) = headers.get("x-assinatura").and_then(|value| value.to_str().ok()) else {
+        let Some(signature) = headers
+            .get("x-assinatura")
+            .and_then(|value| value.to_str().ok())
+        else {
             return StatusCode::BAD_REQUEST;
         };
-        if authorization != "token-omega-test" || application != "vault" || version != "1.0.0"
+        if authorization != "token-omega-test"
+            || application != "vault"
+            || version != "1.0.0"
             || key_id != "omega-test-key"
         {
             return StatusCode::UNAUTHORIZED;
@@ -1684,7 +1704,10 @@ mod tests {
         let Some(manifest) = payload.get("manifest") else {
             return StatusCode::BAD_REQUEST;
         };
-        let Some(manifest_hash) = payload.get("manifest_hash").and_then(serde_json::Value::as_str) else {
+        let Some(manifest_hash) = payload
+            .get("manifest_hash")
+            .and_then(serde_json::Value::as_str)
+        else {
             return StatusCode::BAD_REQUEST;
         };
         let Ok(manifest_bytes) = serde_json::to_vec(&canonicalizar_json(manifest)) else {
