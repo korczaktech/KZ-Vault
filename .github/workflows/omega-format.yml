@@ -1,0 +1,35 @@
+name: Omega Formatter
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Omega/**"
+
+permissions:
+  contents: write
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: dtolnay/rust-toolchain@1.85.1
+        with:
+          components: rustfmt
+      - name: Format Omega workspace
+        working-directory: Omega
+        run: cargo fmt --all
+      - name: Commit formatting
+        run: |
+          if git diff --quiet; then
+            echo "No formatting changes"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Omega
+          git commit -m "Format Omega Phase 3 implementation"
+          git push origin main
