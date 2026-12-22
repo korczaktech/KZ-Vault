@@ -464,7 +464,7 @@ impl Storage {
             let Some(block_account) = known_blocks.get(block_id) else {
                 return Err(StorageError::Corrupt("entrada CAS referencia bloco inexistente".to_owned()));
             };
-            if account != *block_account {
+            if account.as_str() != block_account.as_str() {
                 return Err(StorageError::Corrupt("entrada CAS atravessa namespace de conta".to_owned()));
             }
         }
@@ -557,7 +557,7 @@ impl Storage {
                 return Err(StorageError::Corrupt("GC recusou segmento sem confirmacao de orfandade".to_owned()));
             }
         }
-        if found_segments != *segment_ids {
+        if found_segments != segment_ids.clone() {
             return Err(StorageError::Corrupt("GC recebeu segmento sem inventario completo".to_owned()));
         }
         let removed = self.index.remove_segments(segment_ids)?;
