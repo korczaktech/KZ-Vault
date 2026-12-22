@@ -589,6 +589,27 @@ impl LeaseStore {
     }
 }
 
+async fn sweep_expired_leases(state: AppState) {
+    let mut interval = tokio::time::interval(Duration::from_secs(30));
+    interval.tick().await;
+    loop {
+        interval.tick().await;
+        match state.leases.remove_expired() {
+            Ok(removed) if removed > 0 => {
+                tracing_placeholder_lease_sweep(removed);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                eprintln!("Omega: falha ao expirar leases: {error}");
+            }
+        }
+    }
+}
+
+fn tracing_placeholder_lease_sweep(removed: usize) {
+    eprintln!("Omega: {removed} leases expirados removidos");
+}
+
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2075,6 +2096,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind = config.bind;
     let state = AppState::open(config).map_err(std::io::Error::other)?;
     tokio::spawn(retry_pending_callbacks(state.clone()));
+    tokio::spawn(sweep_expired_leases(state.clone()));
     let listener = TcpListener::bind(bind).await?;
     println!("Omega HTTP escutando em {bind}");
     axum::serve(listener, build_router(state))
