@@ -18,7 +18,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 #[cfg(test)]
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use omega_core::{AccountId, Storage, StorageConfig, StorageError, encrypted_content_id};
@@ -406,9 +406,9 @@ async fn authenticate(
             );
         }
     };
+    let headers = parts.headers.clone();
     let header = |name: &str| {
-        parts
-            .headers
+        headers
             .get(name)
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned)
@@ -465,6 +465,7 @@ async fn authenticate(
         );
     };
     let signature_version = header("x-versao-assinatura").unwrap_or_else(|| "0".to_owned());
+    drop(header);
     let date = match date_text.parse::<i64>() {
         Ok(value) => value,
         Err(_) => {
