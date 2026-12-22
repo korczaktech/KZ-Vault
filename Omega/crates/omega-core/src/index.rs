@@ -201,12 +201,17 @@ impl PersistentIndex {
 
     fn initialize_cas_fingerprint(&self) -> Result<(), StorageError> {
         {
-            let transaction = self.database.begin_read()
+            let transaction = self
+                .database
+                .begin_read()
                 .map_err(|error| StorageError::Index(error.to_string()))?;
-            let meta = transaction.open_table(META)
+            let meta = transaction
+                .open_table(META)
                 .map_err(|error| StorageError::Index(error.to_string()))?;
-            if meta.get(CAS_FINGERPRINT_KEY)
-                .map_err(|error| StorageError::Index(error.to_string()))?.is_some()
+            if meta
+                .get(CAS_FINGERPRINT_KEY)
+                .map_err(|error| StorageError::Index(error.to_string()))?
+                .is_some()
             {
                 return Ok(());
             }
@@ -214,11 +219,17 @@ impl PersistentIndex {
 
         let mut fingerprint = [0_u8; 32];
         {
-            let transaction = self.database.begin_read()
+            let transaction = self
+                .database
+                .begin_read()
                 .map_err(|error| StorageError::Index(error.to_string()))?;
-            let cas = transaction.open_table(CAS)
+            let cas = transaction
+                .open_table(CAS)
                 .map_err(|error| StorageError::Index(error.to_string()))?;
-            for item in cas.iter().map_err(|error| StorageError::Index(error.to_string()))? {
+            for item in cas
+                .iter()
+                .map_err(|error| StorageError::Index(error.to_string()))?
+            {
                 let (key, _) = item.map_err(|error| StorageError::Index(error.to_string()))?;
                 let digest = blake3::hash(key.value());
                 for (target, source) in fingerprint.iter_mut().zip(digest.as_bytes()) {
@@ -227,31 +238,43 @@ impl PersistentIndex {
             }
         }
 
-        let transaction = self.database.begin_write()
+        let transaction = self
+            .database
+            .begin_write()
             .map_err(|error| StorageError::Index(error.to_string()))?;
         {
-            let mut meta = transaction.open_table(META)
+            let mut meta = transaction
+                .open_table(META)
                 .map_err(|error| StorageError::Index(error.to_string()))?;
-            if meta.get(CAS_FINGERPRINT_KEY)
-                .map_err(|error| StorageError::Index(error.to_string()))?.is_none()
+            if meta
+                .get(CAS_FINGERPRINT_KEY)
+                .map_err(|error| StorageError::Index(error.to_string()))?
+                .is_none()
             {
                 meta.insert(CAS_FINGERPRINT_KEY, fingerprint.as_slice())
                     .map_err(|error| StorageError::Index(error.to_string()))?;
             }
         }
-        transaction.commit()
+        transaction
+            .commit()
             .map_err(|error| StorageError::Index(error.to_string()))
     }
 
     pub(crate) fn cas_fingerprint(&self) -> Result<[u8; 32], StorageError> {
-        let transaction = self.database.begin_read()
+        let transaction = self
+            .database
+            .begin_read()
             .map_err(|error| StorageError::Index(error.to_string()))?;
-        let meta = transaction.open_table(META)
+        let meta = transaction
+            .open_table(META)
             .map_err(|error| StorageError::Index(error.to_string()))?;
-        let value = meta.get(CAS_FINGERPRINT_KEY)
+        let value = meta
+            .get(CAS_FINGERPRINT_KEY)
             .map_err(|error| StorageError::Index(error.to_string()))?
             .ok_or_else(|| StorageError::Corrupt("fingerprint CAS ausente".to_owned()))?;
-        value.value().try_into()
+        value
+            .value()
+            .try_into()
             .map_err(|_| StorageError::Corrupt("fingerprint CAS invalido".to_owned()))
     }
 

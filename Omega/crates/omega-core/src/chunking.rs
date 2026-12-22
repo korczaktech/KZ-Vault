@@ -46,9 +46,15 @@ pub fn stream_content<R: Read>(
 ) -> Result<fastcdc::v2020::StreamCDC<R>, &'static str> {
     validate_config(config)?;
     let min_size = u32::try_from(config.min_size).map_err(|_| "tamanho minimo excede u32")?;
-    let average_size = u32::try_from(config.average_size).map_err(|_| "tamanho medio excede u32")?;
+    let average_size =
+        u32::try_from(config.average_size).map_err(|_| "tamanho medio excede u32")?;
     let max_size = u32::try_from(config.max_size).map_err(|_| "tamanho maximo excede u32")?;
-    Ok(fastcdc::v2020::StreamCDC::new(reader, min_size, average_size, max_size))
+    Ok(fastcdc::v2020::StreamCDC::new(
+        reader,
+        min_size,
+        average_size,
+        max_size,
+    ))
 }
 
 /// Divide um arquivo em chunks content-defined com limites deterministas.

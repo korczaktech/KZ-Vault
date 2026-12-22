@@ -65,7 +65,9 @@ impl BloomFilter {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        if file.metadata()?.len() > MAX_FILTER_BYTES + FIXED_HEADER_SIZE as u64 + CHECKSUM_SIZE as u64 {
+        if file.metadata()?.len()
+            > MAX_FILTER_BYTES + FIXED_HEADER_SIZE as u64 + CHECKSUM_SIZE as u64
+        {
             return Ok(None);
         }
         let mut bytes = Vec::new();
@@ -193,9 +195,11 @@ mod tests {
             .expect("filtro persistido");
         let divergent = vec![b"alpha".to_vec(), b"gamma".to_vec()];
         let fingerprint = BloomFilter::fingerprint_for_keys(&divergent);
-        assert!(BloomFilter::load(&path, 2, &fingerprint)
-            .expect("leitura")
-            .is_none());
+        assert!(
+            BloomFilter::load(&path, 2, &fingerprint)
+                .expect("leitura")
+                .is_none()
+        );
     }
 
     #[test]
@@ -206,14 +210,18 @@ mod tests {
         BloomFilter::from_keys(&keys)
             .persist(&path)
             .expect("filtro persistido");
-        assert!(BloomFilter::load(&path, 2, &[0; 32])
-            .expect("leitura")
-            .is_none());
+        assert!(
+            BloomFilter::load(&path, 2, &[0; 32])
+                .expect("leitura")
+                .is_none()
+        );
         let mut bytes = std::fs::read(&path).expect("filtro lido");
         bytes[40] ^= 0x80;
         std::fs::write(&path, bytes).expect("filtro alterado");
-        assert!(BloomFilter::load(&path, 1, &BloomFilter::fingerprint_for_keys(&keys))
-            .expect("leitura")
-            .is_none());
+        assert!(
+            BloomFilter::load(&path, 1, &BloomFilter::fingerprint_for_keys(&keys))
+                .expect("leitura")
+                .is_none()
+        );
     }
 }

@@ -121,11 +121,8 @@ impl Storage {
         let bloom_path = root.join("bloom.bin");
         let cas_count = index.cas_count()?;
         let cas_fingerprint = index.cas_fingerprint()?;
-        let (bloom, rebuilt) = match BloomFilter::load(
-            &bloom_path,
-            cas_count,
-            &cas_fingerprint,
-        )? {
+        let (bloom, rebuilt) =
+            match BloomFilter::load(&bloom_path, cas_count, &cas_fingerprint)? {
             Some(filter) => (filter, false),
             None => (BloomFilter::from_keys(&index.cas_keys()?), true),
         };
@@ -250,8 +247,8 @@ impl Storage {
             stream_content(reader, chunking).map_err(StorageError::InvalidConfiguration)?;
         let mut references = Vec::new();
         for result in chunker {
-            let chunk = result
-                .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
+            let chunk =
+                result.map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
             let offset = usize::try_from(chunk.offset)
                 .map_err(|_| StorageError::InvalidConfiguration("offset do chunk excede usize"))?;
             let length = chunk.length;
