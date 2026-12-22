@@ -1086,7 +1086,11 @@ async fn introspect_client_token(
     _version: &str,
     key_id: &str,
 ) -> Result<CachedIdentity, IntrospectionError> {
-    if state.config.introspection_url.starts_with("test-unavailable://") {
+    if state
+        .config
+        .introspection_url
+        .starts_with("test-unavailable://")
+    {
         return Err(IntrospectionError::Unavailable(
             "falha de introspeccao simulada em teste".to_owned(),
         ));
