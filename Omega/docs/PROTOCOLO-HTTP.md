@@ -15,6 +15,8 @@ Todas as rotas abaixo, exceto `GET /health`, exigem JWT HS256 emitido pelo Alpha
 
 ## Autenticacao
 
+O cliente WASM expoe `assinar_requisicao`. Recebe metodo HTTP, caminho completo com query, aplicativo, versao, identificador da chave, JWT, corpo em bytes e semente privada Ed25519 de 32 bytes. Retorna os cabecalhos de autenticacao prontos para a chamada `fetch`. O nonce e gerado com fonte criptografica do navegador; a semente permanece no cliente e a chave de assinatura e zerada ao descartar o objeto.
+
 O cliente envia os cabecalhos:
 
 - `Authorization: Bearer <JWT>`
