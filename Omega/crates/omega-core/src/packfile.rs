@@ -55,8 +55,7 @@ impl SegmentManager {
         let record_len = u64::try_from(record.len())
             .map_err(|_| io::Error::other("registro excede o limite de tamanho"))?;
         let must_rotate = self.active.as_ref().is_some_and(|segment| {
-            segment.length > 0
-                && segment.length.saturating_add(record_len) > self.max_segment_size
+            segment.length > 0 && segment.length.saturating_add(record_len) > self.max_segment_size
         });
 
         if must_rotate {

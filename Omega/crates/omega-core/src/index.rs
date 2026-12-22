@@ -20,8 +20,8 @@ pub(crate) struct PersistentIndex {
 
 impl PersistentIndex {
     pub(crate) fn open(path: &std::path::Path) -> Result<Self, StorageError> {
-        let database = Database::create(path)
-            .map_err(|error| StorageError::Index(error.to_string()))?;
+        let database =
+            Database::create(path).map_err(|error| StorageError::Index(error.to_string()))?;
         let transaction = database
             .begin_write()
             .map_err(|error| StorageError::Index(error.to_string()))?;
@@ -36,11 +36,7 @@ impl PersistentIndex {
         Ok(Self { database })
     }
 
-    pub(crate) fn insert(
-        &self,
-        key: &[u8],
-        entry: IndexEntry,
-    ) -> Result<(), StorageError> {
+    pub(crate) fn insert(&self, key: &[u8], entry: IndexEntry) -> Result<(), StorageError> {
         let value = encode_entry(entry);
         let transaction = self
             .database

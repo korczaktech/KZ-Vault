@@ -79,10 +79,7 @@ impl Storage {
     ///
     /// Retorna erro se a configuracao for invalida, se o diretorio nao puder
     /// ser preparado ou se o indice persistente nao puder ser aberto.
-    pub fn open(
-        root: impl AsRef<Path>,
-        config: StorageConfig,
-    ) -> Result<Self, StorageError> {
+    pub fn open(root: impl AsRef<Path>, config: StorageConfig) -> Result<Self, StorageError> {
         if config.max_segment_size == 0 {
             return Err(StorageError::InvalidConfiguration(
                 "max_segment_size deve ser maior que zero",
@@ -116,11 +113,7 @@ impl Storage {
     /// # Errors
     ///
     /// Retorna erro para limites invalidos, falhas de disco ou falhas no indice.
-    pub fn put(
-        &self,
-        account: &AccountId,
-        payload: &[u8],
-    ) -> Result<BlockId, StorageError> {
+    pub fn put(&self, account: &AccountId, payload: &[u8]) -> Result<BlockId, StorageError> {
         let payload_len = u64::try_from(payload.len())
             .map_err(|_| StorageError::InvalidConfiguration("bloco grande demais"))?;
         if payload_len > self.config.max_block_size {
@@ -132,8 +125,9 @@ impl Storage {
         let block_id = BlockId::new();
         let checksum = *blake3::hash(payload).as_bytes();
         let account_bytes = account.as_bytes();
-        let account_len = u16::try_from(account_bytes.len())
-            .map_err(|_| StorageError::InvalidConfiguration("identificador de conta grande demais"))?;
+        let account_len = u16::try_from(account_bytes.len()).map_err(|_| {
+            StorageError::InvalidConfiguration("identificador de conta grande demais")
+        })?;
         let record_len = (RECORD_HEADER_SIZE as u64)
             .checked_add(u64::from(account_len))
             .and_then(|length| length.checked_add(payload_len))
@@ -180,11 +174,7 @@ impl Storage {
     ///
     /// Retorna `NotFound` se o bloco nao estiver no indice e erro de integridade
     /// se os bytes persistidos nao corresponderem aos metadados registrados.
-    pub fn get(
-        &self,
-        account: &AccountId,
-        block_id: BlockId,
-    ) -> Result<Vec<u8>, StorageError> {
+    pub fn get(&self, account: &AccountId, block_id: BlockId) -> Result<Vec<u8>, StorageError> {
         let key = make_index_key(account, block_id);
         let entry = self.index.get(&key)?.ok_or(StorageError::NotFound)?;
         if entry.payload_len > self.config.max_block_size {
@@ -193,10 +183,10 @@ impl Storage {
             ));
         }
 
-        let path = self.root.join("packs").join(format!(
-            "pack-{:016x}.pack",
-            entry.segment_id
-        ));
+        let path = self
+            .root
+            .join("packs")
+            .join(format!("pack-{:016x}.pack", entry.segment_id));
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(entry.offset))?;
 
@@ -216,9 +206,8 @@ impl Storage {
         let account_len = usize::from(u16::from_be_bytes([header[8], header[9]]));
         let stored_block_id: [u8; 16] =
             header[10..26].try_into().expect("fatia de dezesseis bytes");
-        let payload_len = u64::from_be_bytes(
-            header[26..34].try_into().expect("fatia de oito bytes"),
-        );
+        let payload_len =
+            u64::from_be_bytes(header[26..34].try_into().expect("fatia de oito bytes"));
         let mut checksum = [0_u8; 32];
         checksum.copy_from_slice(&header[34..66]);
 
@@ -244,8 +233,9 @@ impl Storage {
             ));
         }
 
-        let payload_size = usize::try_from(payload_len)
-            .map_err(|_| StorageError::Corrupt("bloco grande demais para este processo".to_owned()))?;
+        let payload_size = usize::try_from(payload_len).map_err(|_| {
+            StorageError::Corrupt("bloco grande demais para este processo".to_owned())
+        })?;
         let mut payload = vec![0_u8; payload_size];
         file.read_exact(&mut payload)?;
 
@@ -334,7 +324,9 @@ mod tests {
         let reopened = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento reaberto");
         assert_eq!(
-            reopened.get(&account(), block_id).expect("bloco recuperado"),
+            reopened
+                .get(&account(), block_id)
+                .expect("bloco recuperado"),
             b"dado persistente"
         );
     }
@@ -348,9 +340,13 @@ mod tests {
         };
         let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
 
-        storage.put(&account(), &[1_u8; 40]).expect("primeiro bloco");
+        storage
+            .put(&account(), &[1_u8; 40])
+            .expect("primeiro bloco");
         storage.put(&account(), &[2_u8; 40]).expect("segundo bloco");
-        storage.put(&account(), &[3_u8; 40]).expect("terceiro bloco");
+        storage
+            .put(&account(), &[3_u8; 40])
+            .expect("terceiro bloco");
 
         assert_eq!(storage.segment_count().expect("segmentos listados"), 3);
     }
@@ -424,11 +420,19 @@ mod tests {
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
 
-        let first = storage.put(&account(), b"mesmo conteudo").expect("primeiro");
+        let first = storage
+            .put(&account(), b"mesmo conteudo")
+            .expect("primeiro");
         let second = storage.put(&account(), b"mesmo conteudo").expect("segundo");
 
         assert_ne!(first, second);
-        assert_eq!(storage.get(&account(), first).expect("primeiro lido"), b"mesmo conteudo");
-        assert_eq!(storage.get(&account(), second).expect("segundo lido"), b"mesmo conteudo");
+        assert_eq!(
+            storage.get(&account(), first).expect("primeiro lido"),
+            b"mesmo conteudo"
+        );
+        assert_eq!(
+            storage.get(&account(), second).expect("segundo lido"),
+            b"mesmo conteudo"
+        );
     }
 }
