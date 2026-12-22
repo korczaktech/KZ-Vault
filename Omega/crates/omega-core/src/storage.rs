@@ -990,6 +990,34 @@ mod tests {
     }
 
     #[test]
+    fn falso_positivo_do_bloom_e_confirmado_no_indice_cas() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+        let plaintext = b"nao armazenado";
+        let identifier = crate::crypto::content_id(&account(), &master, plaintext);
+        let key = super::make_cas_key(&account(), &identifier);
+
+        storage
+            .bloom
+            .lock()
+            .expect("Bloom bloqueado")
+            .insert(&key);
+
+        assert!(
+            storage
+                .might_contain_chunk(&account(), &master, plaintext)
+                .expect("consulta probabilistica")
+        );
+        assert!(
+            !storage
+                .contains_chunk(&account(), &master, plaintext)
+                .expect("consulta exata")
+        );
+    }
+
+    #[test]
     fn edicao_incremental_reutiliza_chunks_inalterados() {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default())
