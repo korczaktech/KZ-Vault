@@ -573,7 +573,7 @@ impl LeaseStore {
             {
                 continue;
             }
-            let lease: LeaseRecord = read_json(&entry.path()).map_err(|error| error.to_string())?;
+            let lease: LeaseRecord = read_json(&entry.path()).map_err(|error| format!("{error:?}"))?;
             if lease.expires_at_unix <= now {
                 fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
                 removed += 1;
