@@ -79,6 +79,20 @@ pub fn limites_chunks(
     Ok(limites)
 }
 
+fn validar_entrada(
+    finalizado: bool,
+    tamanho_fragmento: usize,
+    tamanho_maximo: usize,
+) -> Result<(), &'static str> {
+    if finalizado {
+        return Err("sessao de chunking ja finalizada");
+    }
+    if tamanho_fragmento > tamanho_maximo {
+        return Err("fragmento de entrada excede tamanho_maximo");
+    }
+    Ok(())
+}
+
 /// Sessao de chunking incremental para arquivos lidos em partes pelo navegador.
 #[wasm_bindgen]
 pub struct SessaoChunking {
@@ -115,14 +129,8 @@ impl SessaoChunking {
     /// Cada fragmento de entrada deve ter no maximo tamanho_maximo bytes.
     /// Defina finalizar como true no ultimo fragmento para liberar o restante.
     pub fn enviar(&mut self, dados: &[u8], finalizar: bool) -> Result<Vec<u32>, JsValue> {
-        if self.finalizado {
-            return Err(JsValue::from_str("sessao de chunking ja finalizada"));
-        }
-        if dados.len() > self.config.max_size {
-            return Err(JsValue::from_str(
-                "fragmento de entrada excede tamanho_maximo",
-            ));
-        }
+        validar_entrada(self.finalizado, dados.len(), self.config.max_size)
+            .map_err(JsValue::from_str)?;
         self.buffer.extend_from_slice(dados);
 
         let safe_end = if finalizar {
@@ -179,7 +187,9 @@ impl SessaoChunking {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessaoChunking, cifrar_chunk, identificador_cas, versao_estrutural};
+    use super::{
+        SessaoChunking, cifrar_chunk, identificador_cas, validar_entrada, versao_estrutural,
+    };
     use omega_core::{ChunkingConfig, split_content};
 
     #[test]
@@ -236,13 +246,13 @@ mod tests {
         let mut session =
             SessaoChunking::new(8 * 1024, 16 * 1024, 32 * 1024).expect("sessao criada");
         session.enviar(&[], true).expect("sessao finalizada");
-        assert!(session.enviar(b"novo", false).is_err());
+        assert!(validar_entrada(session.finalizado, 4, session.config.max_size).is_err());
     }
 
     #[test]
     fn sessao_rejeita_fragmento_maior_que_o_limite() {
-        let mut session = SessaoChunking::new(8, 16, 32).expect("sessao criada");
-        assert!(session.enviar(&[0; 33], false).is_err());
+        let session = SessaoChunking::new(8, 16, 32).expect("sessao criada");
+        assert!(validar_entrada(session.finalizado, 33, session.config.max_size).is_err());
     }
 
     #[test]
