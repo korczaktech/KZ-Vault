@@ -2058,6 +2058,14 @@ mod tests {
     }
 
     fn test_state_with_callback(directory: &Path, callback_url: String) -> AppState {
+        test_state_with_callback_and_gc(directory, callback_url, String::new())
+    }
+
+    fn test_state_with_callback_and_gc(
+        directory: &Path,
+        callback_url: String,
+        gc_verify_url: String,
+    ) -> AppState {
         let config = AppConfig {
             #[cfg(test)]
             jwt_secret: b"segredo-de-teste-com-mais-de-32-bytes".to_vec(),
@@ -2067,7 +2075,7 @@ mod tests {
             jwt_audience: "alpha-core".to_owned(),
             introspection_url: String::new(),
             callback_url,
-            gc_verify_url: String::new(),
+            gc_verify_url,
             callback_token: "token-omega-test".to_owned(),
             callback_application: "vault".to_owned(),
             callback_version: "1.0.0".to_owned(),
@@ -2638,6 +2646,88 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn gc_consulta_alpha_em_lotes_e_so_remove_cas_confirmados_orfaos() {
+        let directory = tempfile::tempdir().unwrap();
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::from_bytes([7_u8; 32]);
+        let encrypted = encrypt_chunk(&account, &master_key, b"chunk para gc").unwrap();
+        let cas_id = encrypted_content_id(&encrypted).unwrap();
+        let cas_hex = hex::encode(cas_id);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let referenciados = Arc::new(Mutex::new(vec![cas_hex.clone()]));
+        let resposta = Arc::clone(&referenciados);
+        let router = Router::new().route(
+            "/gc",
+            post(move || {
+                let cas = resposta.lock().unwrap().clone();
+                async move {
+                    Json(serde_json::json!({
+                        "account_id":"conta-teste",
+                        "referenced_cas_ids":cas
+                    }))
+                }
+            }),
+        );
+        let servidor = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let state = test_state_with_callback_and_gc(
+            directory.path(),
+            String::new(),
+            format!("http://{address}/gc"),
+        );
+        state.storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        state.storage.seal_active_segment().unwrap();
+        let pack_path = directory
+            .path()
+            .join("storage/packs/pack-0000000000000001.pack");
+        let pack = std::fs::OpenOptions::new().write(true).open(&pack_path).unwrap();
+        pack.set_times(
+            std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
+        ).unwrap();
+
+        let identidade = AuthenticatedAccount {
+            account: "conta-teste".to_owned(),
+            application: "vault".to_owned(),
+            key_id: "vault-test-key".to_owned(),
+            permissions: vec!["omega:gc:run".to_owned()],
+        };
+        let primeira = run_garbage_collection(
+            State(state.clone()),
+            Extension(identidade.clone()),
+            Json(GarbageCollectionRequest {
+                minimum_age_seconds: Some(3600),
+            }),
+        ).await;
+        assert_eq!(primeira.status(), StatusCode::OK);
+        let primeira_body = to_bytes(primeira.into_body(), 64 * 1024).await.unwrap();
+        let primeira_json: serde_json::Value = serde_json::from_slice(&primeira_body).unwrap();
+        assert_eq!(primeira_json["segments_removed"], 0);
+        assert_eq!(state.storage.segment_count().unwrap(), 1);
+
+        referenciados.lock().unwrap().clear();
+        let segunda = run_garbage_collection(
+            State(state.clone()),
+            Extension(identidade),
+            Json(GarbageCollectionRequest {
+                minimum_age_seconds: Some(3600),
+            }),
+        ).await;
+        assert_eq!(segunda.status(), StatusCode::OK);
+        let segunda_body = to_bytes(segunda.into_body(), 64 * 1024).await.unwrap();
+        let segunda_json: serde_json::Value = serde_json::from_slice(&segunda_body).unwrap();
+        assert_eq!(segunda_json["segments_removed"], 1);
+        assert_eq!(segunda_json["blocks_removed"], 1);
+        assert_eq!(state.storage.segment_count().unwrap(), 0);
+        assert!(!state.storage.contains_cas(&account, &cas_id).unwrap());
+
+        servidor.abort();
     }
 
     #[test]
