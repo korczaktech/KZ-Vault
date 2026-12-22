@@ -42,13 +42,6 @@ pub fn split_content(
     if content.is_empty() {
         return Ok(Vec::new());
     }
-    if content.len() <= config.max_size {
-        return Ok(vec![Chunk {
-            offset: 0,
-            bytes: content.to_vec(),
-        }]);
-    }
-
     let chunker = fastcdc::v2020::FastCDC::new(
         content,
         config.min_size,

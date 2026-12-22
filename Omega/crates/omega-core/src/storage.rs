@@ -379,7 +379,7 @@ impl Storage {
         Ok(block_id)
     }
 
-    fn get(&self, account: &AccountId, block_id: BlockId) -> Result<Vec<u8>, StorageError> {
+    pub fn get(&self, account: &AccountId, block_id: BlockId) -> Result<Vec<u8>, StorageError> {
         let key = make_index_key(account, block_id);
         let entry = self.index.get(&key)?.ok_or(StorageError::NotFound)?;
         if entry.payload_len > self.config.max_block_size {
