@@ -397,11 +397,14 @@ fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn authenticate(
-    Extension(state): Extension<AppState>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
+async fn authenticate(request: Request<Body>, next: Next) -> Response {
+    let Some(state) = request.extensions().get::<AppState>().cloned() else {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "estado_indisponivel",
+            "Estado do servidor indisponivel",
+        );
+    };
     let (mut parts, body) = request.into_parts();
     let body = match to_bytes(body, 64 * 1024 * 1024 + 49).await {
         Ok(body) => body,
