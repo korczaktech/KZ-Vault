@@ -143,7 +143,9 @@ impl SegmentManager {
                         && REMOVE_FAIL_AFTER.fetch_sub(1, Ordering::SeqCst) == 1
                     {
                         REMOVE_FAIL_AFTER.store(0, Ordering::SeqCst);
-                        return Err(io::Error::other("falha injetada durante remocao fisica de packfile"));
+                        return Err(io::Error::other(
+                            "falha injetada durante remocao fisica de packfile",
+                        ));
                     }
                 }
             }

@@ -4,9 +4,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Cursor;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, RwLock};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, RwLock};
 
 use crate::bloom::BloomFilter;
 #[cfg(test)]
@@ -980,7 +980,10 @@ pub(crate) fn set_gc_failpoint(stage: usize) {
 
 fn trigger_gc_failpoint(stage: usize) -> Result<(), StorageError> {
     #[cfg(test)]
-    if GC_FAILPOINT.compare_exchange(stage, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+    if GC_FAILPOINT
+        .compare_exchange(stage, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
         return Err(StorageError::Io(io::Error::other(format!(
             "falha injetada no estagio {stage} do GC"
         ))));
@@ -1090,8 +1093,7 @@ fn rebuild_index_from_packfiles(
                 file.read_exact(&mut checksum_cabecalho)?;
                 if blake3::hash(&header).as_bytes() != &checksum_cabecalho {
                     return Err(StorageError::Corrupt(
-                        "checksum do cabecalho invalido durante reconstrução do indice"
-                            .to_owned(),
+                        "checksum do cabecalho invalido durante reconstrução do indice".to_owned(),
                     ));
                 }
             }
@@ -2247,7 +2249,9 @@ mod tests {
         let encrypted = encrypt_chunk(&account(), &master_key(), b"header protegido").unwrap();
         {
             let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
-            storage.put_encrypted_payload(&account(), &encrypted).unwrap();
+            storage
+                .put_encrypted_payload(&account(), &encrypted)
+                .unwrap();
         }
         let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
         let mut bytes = fs::read(&pack_path).unwrap();
@@ -2265,7 +2269,10 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
         storage.put(&account(), &[1, 2, 3, 4]).unwrap();
-        assert!(matches!(storage.verify_integrity(), Err(StorageError::Corrupt(_))));
+        assert!(matches!(
+            storage.verify_integrity(),
+            Err(StorageError::Corrupt(_))
+        ));
     }
 
     #[test]
@@ -2285,7 +2292,11 @@ mod tests {
                 let mut verified = HashSet::new();
                 verified.insert((account.as_str().to_owned(), hex::encode(identifier)));
                 set_gc_failpoint(stage);
-                assert!(storage.collect_unreferenced_segments(&segments, &verified).is_err());
+                assert!(
+                    storage
+                        .collect_unreferenced_segments(&segments, &verified)
+                        .is_err()
+                );
             }
             set_gc_failpoint(0);
             let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
@@ -2302,7 +2313,10 @@ mod tests {
     fn gc_recupera_remocao_fisica_interrompida_no_meio_de_multiplos_packfiles() {
         let directory = tempdir().expect("diretorio temporario");
         let account = account();
-        let config = StorageConfig { max_segment_size: 1, ..StorageConfig::default() };
+        let config = StorageConfig {
+            max_segment_size: 1,
+            ..StorageConfig::default()
+        };
         let first = encrypt_chunk(&account, &master_key(), b"primeiro pack").unwrap();
         let second = encrypt_chunk(&account, &master_key(), b"segundo pack").unwrap();
         let first_id = encrypted_content_id(&first).unwrap();
@@ -2314,13 +2328,20 @@ mod tests {
             storage.seal_active_segment().unwrap();
             let inventory = storage.garbage_collection_inventory(0).unwrap();
             assert_eq!(inventory.len(), 2);
-            let segments = inventory.iter().map(|block| block.segment_id).collect::<HashSet<_>>();
+            let segments = inventory
+                .iter()
+                .map(|block| block.segment_id)
+                .collect::<HashSet<_>>();
             let verified = HashSet::from([
                 (account.as_str().to_owned(), hex::encode(first_id)),
                 (account.as_str().to_owned(), hex::encode(second_id)),
             ]);
             crate::packfile::set_remove_fail_after(1);
-            assert!(storage.collect_unreferenced_segments(&segments, &verified).is_err());
+            assert!(
+                storage
+                    .collect_unreferenced_segments(&segments, &verified)
+                    .is_err()
+            );
         }
         crate::packfile::set_remove_fail_after(0);
         let recovered = Storage::open(directory.path(), config).unwrap();

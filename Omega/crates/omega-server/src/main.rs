@@ -2791,8 +2791,11 @@ mod tests {
             }),
         );
         tokio::pin!(lease_future);
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(5), &mut lease_future)
-            .await.is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(5), &mut lease_future)
+                .await
+                .is_err()
+        );
 
         let gc_future = run_garbage_collection(
             State(state.clone()),
@@ -2802,13 +2805,18 @@ mod tests {
             }),
         );
         tokio::pin!(gc_future);
-        assert!(tokio::time::timeout(std::time::Duration::from_millis(5), &mut gc_future)
-            .await.is_err());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(5), &mut gc_future)
+                .await
+                .is_err()
+        );
         drop(guarda_gc);
 
         let lease_response = lease_future.await;
         assert_eq!(lease_response.status(), StatusCode::CREATED);
-        let lease_body = to_bytes(lease_response.into_body(), 64 * 1024).await.unwrap();
+        let lease_body = to_bytes(lease_response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
         let lease_json: serde_json::Value = serde_json::from_slice(&lease_body).unwrap();
         let lease_id = lease_json["lease_id"].as_str().unwrap().to_owned();
 
