@@ -2492,6 +2492,71 @@ mod tests {
         assert_eq!(response.status(), StatusCode::ACCEPTED);
     }
 
+    #[tokio::test]
+    async fn lease_http_e_persistente_e_pode_ser_liberado() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let cas = "a".repeat(64);
+        let response = build_router(state.clone())
+            .oneshot(signed_request(
+                "POST",
+                "/api/v1/leases",
+                serde_json::to_vec(&serde_json::json!({
+                    "cas_ids":[cas],
+                    "ttl_seconds":300
+                })).unwrap(),
+                "application/json",
+            ))
+            .await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let lease: LeaseResponse = serde_json::from_slice(&body).unwrap();
+        assert_eq!(lease.cas_count, 1);
+        assert!(state.leases.active_pairs().unwrap().contains(&("conta-teste".to_owned(), "a".repeat(64))));
+
+        let release = build_router(state.clone())
+            .oneshot(signed_request(
+                "POST",
+                &format!("/api/v1/leases/{}/release", lease.lease_id),
+                b"{}".to_vec(),
+                "application/json",
+            ))
+            .await.unwrap();
+        assert_eq!(release.status(), StatusCode::OK);
+        assert!(!state.leases.active_pairs().unwrap().contains(&("conta-teste".to_owned(), "a".repeat(64))));
+    }
+
+    #[test]
+    fn lease_sobrevive_reinicio_e_isola_conta() {
+        let directory = tempfile::tempdir().unwrap();
+        let lease_id;
+        {
+            let store = LeaseStore::open(directory.path()).unwrap();
+            let lease = store.acquire("conta-a", vec!["b".repeat(64)], 300).unwrap();
+            lease_id = lease.lease_id;
+            assert!(store.release("conta-b", &lease_id).is_err());
+        }
+        let reopened = LeaseStore::open(directory.path()).unwrap();
+        assert!(reopened.active_pairs().unwrap().contains(&("conta-a".to_owned(), "b".repeat(64))));
+        assert!(reopened.release("conta-a", &lease_id).unwrap());
+    }
+
+    #[test]
+    fn lease_expirado_e_removido_na_recuperacao() {
+        let directory = tempfile::tempdir().unwrap();
+        let lease_id;
+        {
+            let store = LeaseStore::open(directory.path()).unwrap();
+            let mut lease = store.acquire("conta-a", vec!["c".repeat(64)], 300).unwrap();
+            lease_id = lease.lease_id.clone();
+            lease.expires_at_unix = 0;
+            write_json_atomic(&store.path_for(&lease_id), &lease).unwrap();
+        }
+        let reopened = LeaseStore::open(directory.path()).unwrap();
+        assert!(!reopened.path_for(&lease_id).exists());
+        assert!(reopened.active_pairs().unwrap().is_empty());
+    }
+
     #[test]
     fn manifesto_tem_hash_canonico_compativel_com_json_recebido_pelo_alpha_core() {
         let manifest = FileManifest {
