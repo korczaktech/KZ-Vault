@@ -2989,7 +2989,7 @@ mod tests {
                 .contains(&("conta-teste".to_owned(), cas))
         );
 
-        let ausente = build_router(state)
+        let ausente = build_router(state.clone())
             .oneshot(signed_request(
                 "POST",
                 "/api/v1/leases",
