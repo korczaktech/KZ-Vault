@@ -683,8 +683,17 @@ impl Storage {
         fs::create_dir_all(&tombstone_dir)?;
         for segment_id in segment_ids {
             let marker = tombstone_dir.join(format!("{segment_id:016x}.delete"));
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&marker)
-                .or_else(|error| if error.kind() == io::ErrorKind::AlreadyExists { OpenOptions::new().write(true).truncate(true).open(&marker) } else { Err(error) })?;
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&marker)
+                .or_else(|error| {
+                    if error.kind() == io::ErrorKind::AlreadyExists {
+                        OpenOptions::new().write(true).truncate(true).open(&marker)
+                    } else {
+                        Err(error)
+                    }
+                })?;
             file.write_all(b"omega-gc-delete-v1")?;
             file.sync_all()?;
         }
@@ -933,7 +942,10 @@ fn rebuild_index_from_packfiles(
             .and_then(|value| value.strip_suffix(".pack"))
             .and_then(|id| u64::from_str_radix(id, 16).ok())
             .ok_or_else(|| StorageError::Corrupt("nome de segmento invalido".to_owned()))?;
-        let tombstone = directory.parent().unwrap_or(directory).join("gc-tombstones")
+        let tombstone = directory
+            .parent()
+            .unwrap_or(directory)
+            .join("gc-tombstones")
             .join(format!("{segment_id:016x}.delete"));
         if tombstone.exists() {
             continue;
