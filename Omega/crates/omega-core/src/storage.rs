@@ -5,6 +5,8 @@ use std::io::Cursor;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::bloom::BloomFilter;
 #[cfg(test)]
@@ -13,7 +15,10 @@ use crate::chunking::{ChunkingConfig, stream_content};
 use crate::crypto::{AccountMasterKey, content_id, decrypt_chunk, encrypt_chunk};
 use crate::crypto::{CryptoError, encrypted_content_id};
 use crate::index::{IndexEntry, PersistentIndex};
-use crate::packfile::{RECORD_HEADER_SIZE, RECORD_MAGIC, RECORD_VERSION, SegmentManager};
+use crate::packfile::{
+    LEGACY_RECORD_HEADER_SIZE, LEGACY_RECORD_VERSION, RECORD_HEADER_SIZE, RECORD_MAGIC,
+    RECORD_VERSION, SegmentManager,
+};
 use crate::{AccountId, BlockId};
 
 /// Configuracao dos limites fisicos do armazenamento.
@@ -512,7 +517,13 @@ impl Storage {
         for (key, _) in &entries {
             let (account, block_id) = decode_block_key(key)?;
             let payload = self.get(&account, block_id)?;
-            if let Ok(identifier) = encrypted_content_id(&payload) {
+            if payload.first() == Some(&1) {
+                let identifier = encrypted_content_id(&payload).map_err(|_| {
+                    StorageError::Corrupt(
+                        "payload marcado como cifrado possui formato ou identificador invalido"
+                            .to_owned(),
+                    )
+                })?;
                 let cas_key = make_cas_key(&account, &identifier);
                 if expected_cas.insert(cas_key, *block_id.as_bytes()).is_some() {
                     return Err(StorageError::Corrupt(
@@ -697,6 +708,7 @@ impl Storage {
         }
         let tombstone_dir = self.root.join("gc-tombstones");
         fs::create_dir_all(&tombstone_dir)?;
+        File::open(&self.root)?.sync_all()?;
         for segment_id in segment_ids {
             let marker = tombstone_dir.join(format!("{segment_id:016x}.delete"));
             let mut file = OpenOptions::new()
@@ -714,8 +726,11 @@ impl Storage {
             file.sync_all()?;
         }
         File::open(&tombstone_dir)?.sync_all()?;
+        File::open(&self.root)?.sync_all()?;
+        trigger_gc_failpoint(1)?;
 
         let removed = self.index.remove_segments(segment_ids)?;
+        trigger_gc_failpoint(2)?;
         let remaining_cas = self.index.cas_keys()?;
         let rebuilt = BloomFilter::from_keys(&remaining_cas);
         rebuilt.persist(&self.bloom_path)?;
@@ -729,6 +744,7 @@ impl Storage {
             .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?;
         packs.remove_unreferenced(&self.index.segment_ids()?)?;
         drop(packs);
+        trigger_gc_failpoint(4)?;
         clear_gc_tombstones(&self.root)?;
         Ok(removed)
     }
@@ -783,6 +799,8 @@ impl Storage {
         record.extend_from_slice(block_id.as_bytes());
         record.extend_from_slice(&payload_len.to_be_bytes());
         record.extend_from_slice(&checksum);
+        let checksum_cabecalho = blake3::hash(&record);
+        record.extend_from_slice(checksum_cabecalho.as_bytes());
         record.extend_from_slice(account_bytes);
         record.extend_from_slice(payload);
 
@@ -832,19 +850,40 @@ impl Storage {
             .offset
             .checked_add(entry.record_len)
             .ok_or_else(|| StorageError::Corrupt("limites do registro excedidos".to_owned()))?;
-        if entry.record_len < RECORD_HEADER_SIZE as u64 || record_end > segment_length {
+        if entry.record_len < LEGACY_RECORD_HEADER_SIZE as u64 || record_end > segment_length {
             return Err(StorageError::Corrupt(
                 "registro fora dos limites do segmento".to_owned(),
             ));
         }
         file.seek(SeekFrom::Start(entry.offset))?;
 
-        let mut header = [0_u8; RECORD_HEADER_SIZE];
+        let mut header = [0_u8; LEGACY_RECORD_HEADER_SIZE];
         file.read_exact(&mut header)?;
-        if &header[0..4] != RECORD_MAGIC || header[4] != RECORD_VERSION {
+        if &header[0..4] != RECORD_MAGIC
+            || !matches!(header[4], LEGACY_RECORD_VERSION | RECORD_VERSION)
+        {
             return Err(StorageError::Corrupt(
                 "assinatura ou versao do registro invalida".to_owned(),
             ));
+        }
+        let header_size = if header[4] == RECORD_VERSION {
+            RECORD_HEADER_SIZE
+        } else {
+            LEGACY_RECORD_HEADER_SIZE
+        };
+        if entry.record_len < header_size as u64 {
+            return Err(StorageError::Corrupt(
+                "cabecalho truncado no registro indexado".to_owned(),
+            ));
+        }
+        if header[4] == RECORD_VERSION {
+            let mut checksum_cabecalho = [0_u8; 32];
+            file.read_exact(&mut checksum_cabecalho)?;
+            if blake3::hash(&header).as_bytes() != &checksum_cabecalho {
+                return Err(StorageError::Corrupt(
+                    "checksum do cabecalho do registro nao confere".to_owned(),
+                ));
+            }
         }
         if header[5..8] != [0_u8; 3] {
             return Err(StorageError::Corrupt(
@@ -874,7 +913,7 @@ impl Storage {
             ));
         }
 
-        let actual_record_len = (RECORD_HEADER_SIZE as u64)
+        let actual_record_len = (header_size as u64)
             .checked_add(u64::try_from(account_len).expect("tamanho de conta representavel"))
             .and_then(|length| length.checked_add(payload_len))
             .ok_or_else(|| StorageError::Corrupt("tamanho do registro excedido".to_owned()))?;
@@ -929,6 +968,25 @@ fn is_recoverable_index_corruption(reason: &str) -> bool {
     ]
     .iter()
     .any(|marker| reason.contains(marker))
+}
+
+#[cfg(test)]
+static GC_FAILPOINT: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn set_gc_failpoint(stage: usize) {
+    GC_FAILPOINT.store(stage, Ordering::SeqCst);
+}
+
+fn trigger_gc_failpoint(stage: usize) -> Result<(), StorageError> {
+    #[cfg(test)]
+    if GC_FAILPOINT.compare_exchange(stage, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        return Err(StorageError::Io(io::Error::other(format!(
+            "falha injetada no estagio {stage} do GC"
+        ))));
+    }
+    let _ = stage;
+    Ok(())
 }
 
 fn clear_gc_tombstones(root: &Path) -> Result<(), StorageError> {
@@ -995,16 +1053,18 @@ fn rebuild_index_from_packfiles(
 
         while offset < segment_length {
             let remaining = segment_length - offset;
-            if remaining < RECORD_HEADER_SIZE as u64 {
+            if remaining < LEGACY_RECORD_HEADER_SIZE as u64 {
                 file.set_len(offset)?;
                 file.sync_all()?;
                 break;
             }
 
             file.seek(SeekFrom::Start(offset))?;
-            let mut header = [0_u8; RECORD_HEADER_SIZE];
+            let mut header = [0_u8; LEGACY_RECORD_HEADER_SIZE];
             file.read_exact(&mut header)?;
-            if &header[0..4] != RECORD_MAGIC || header[4] != RECORD_VERSION {
+            if &header[0..4] != RECORD_MAGIC
+                || !matches!(header[4], LEGACY_RECORD_VERSION | RECORD_VERSION)
+            {
                 return Err(StorageError::Corrupt(
                     "assinatura ou versao invalida durante reconstrução do indice".to_owned(),
                 ));
@@ -1013,6 +1073,27 @@ fn rebuild_index_from_packfiles(
                 return Err(StorageError::Corrupt(
                     "campos reservados invalidos durante reconstrução do indice".to_owned(),
                 ));
+            }
+
+            let header_size = if header[4] == RECORD_VERSION {
+                RECORD_HEADER_SIZE
+            } else {
+                LEGACY_RECORD_HEADER_SIZE
+            };
+            if remaining < header_size as u64 {
+                file.set_len(offset)?;
+                file.sync_all()?;
+                break;
+            }
+            if header[4] == RECORD_VERSION {
+                let mut checksum_cabecalho = [0_u8; 32];
+                file.read_exact(&mut checksum_cabecalho)?;
+                if blake3::hash(&header).as_bytes() != &checksum_cabecalho {
+                    return Err(StorageError::Corrupt(
+                        "checksum do cabecalho invalido durante reconstrução do indice"
+                            .to_owned(),
+                    ));
+                }
             }
 
             let account_length = usize::from(u16::from_be_bytes([header[8], header[9]]));
@@ -1030,7 +1111,7 @@ fn rebuild_index_from_packfiles(
                     "payload excede o limite durante reconstrução do indice".to_owned(),
                 ));
             }
-            let record_length = (RECORD_HEADER_SIZE as u64)
+            let record_length = (header_size as u64)
                 .checked_add(u64::try_from(account_length).map_err(|_| {
                     StorageError::Corrupt("conta excede limite durante reconstrução".to_owned())
                 })?)
@@ -1069,12 +1150,16 @@ fn rebuild_index_from_packfiles(
                 checksum,
             };
             let block_key = make_index_key(&account, block_id);
-            match encrypted_content_id(&payload) {
-                Ok(identifier) => {
-                    let cas_key = make_cas_key(&account, &identifier);
-                    index.insert_with_cas(&block_key, &cas_key, entry, block_id)?;
-                }
-                Err(_) => index.insert(&block_key, entry)?,
+            if payload.first() == Some(&1) {
+                let identifier = encrypted_content_id(&payload).map_err(|_| {
+                    StorageError::Corrupt(
+                        "payload cifrado invalido durante reconstrução do indice".to_owned(),
+                    )
+                })?;
+                let cas_key = make_cas_key(&account, &identifier);
+                index.insert_with_cas(&block_key, &cas_key, entry, block_id)?;
+            } else {
+                index.insert(&block_key, entry)?;
             }
 
             offset = offset.checked_add(record_length).ok_or_else(|| {
@@ -2154,6 +2239,95 @@ mod tests {
         bytes[last] ^= 0x80;
         fs::write(&pack_path, bytes).unwrap();
         assert!(Storage::open(directory.path(), StorageConfig::default()).is_err());
+    }
+
+    #[test]
+    fn cabecalho_corrompido_nao_e_tratado_como_cauda_de_escrita_interrompida() {
+        let directory = tempdir().expect("diretorio temporario");
+        let encrypted = encrypt_chunk(&account(), &master_key(), b"header protegido").unwrap();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            storage.put_encrypted_payload(&account(), &encrypted).unwrap();
+        }
+        let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
+        let mut bytes = fs::read(&pack_path).unwrap();
+        bytes[26] ^= 0x40;
+        fs::write(&pack_path, bytes).unwrap();
+        fs::write(directory.path().join("index.redb"), b"redb-corrompido").unwrap();
+        assert!(matches!(
+            Storage::open(directory.path(), StorageConfig::default()),
+            Err(StorageError::Corrupt(_))
+        ));
+    }
+
+    #[test]
+    fn payload_com_cabecalho_cifrado_invalido_falha_na_validacao_de_integridade() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        storage.put(&account(), &[1, 2, 3, 4]).unwrap();
+        assert!(matches!(storage.verify_integrity(), Err(StorageError::Corrupt(_))));
+    }
+
+    #[test]
+    fn gc_interrompido_preserva_ou_conclui_remocao_de_forma_deterministica() {
+        for stage in [1_usize, 2, 4] {
+            let directory = tempdir().expect("diretorio temporario");
+            let account = account();
+            let encrypted = encrypt_chunk(&account, &master_key(), b"janela de crash gc").unwrap();
+            let identifier = encrypted_content_id(&encrypted).unwrap();
+            {
+                let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+                storage.put_encrypted_payload(&account, &encrypted).unwrap();
+                storage.seal_active_segment().unwrap();
+                let inventory = storage.garbage_collection_inventory(0).unwrap();
+                let mut segments = HashSet::new();
+                segments.insert(inventory[0].segment_id);
+                let mut verified = HashSet::new();
+                verified.insert((account.as_str().to_owned(), hex::encode(identifier)));
+                set_gc_failpoint(stage);
+                assert!(storage.collect_unreferenced_segments(&segments, &verified).is_err());
+            }
+            set_gc_failpoint(0);
+            let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            if stage == 1 {
+                assert!(recovered.contains_cas(&account, &identifier).unwrap());
+            } else {
+                assert!(!recovered.contains_cas(&account, &identifier).unwrap());
+            }
+            assert!(recovered.verify_integrity().is_ok());
+        }
+    }
+
+    #[test]
+    fn gc_recupera_remocao_fisica_interrompida_no_meio_de_multiplos_packfiles() {
+        let directory = tempdir().expect("diretorio temporario");
+        let account = account();
+        let config = StorageConfig { max_segment_size: 1, ..StorageConfig::default() };
+        let first = encrypt_chunk(&account, &master_key(), b"primeiro pack").unwrap();
+        let second = encrypt_chunk(&account, &master_key(), b"segundo pack").unwrap();
+        let first_id = encrypted_content_id(&first).unwrap();
+        let second_id = encrypted_content_id(&second).unwrap();
+        {
+            let storage = Storage::open(directory.path(), config.clone()).unwrap();
+            storage.put_encrypted_payload(&account, &first).unwrap();
+            storage.put_encrypted_payload(&account, &second).unwrap();
+            storage.seal_active_segment().unwrap();
+            let inventory = storage.garbage_collection_inventory(0).unwrap();
+            assert_eq!(inventory.len(), 2);
+            let segments = inventory.iter().map(|block| block.segment_id).collect::<HashSet<_>>();
+            let verified = HashSet::from([
+                (account.as_str().to_owned(), hex::encode(first_id)),
+                (account.as_str().to_owned(), hex::encode(second_id)),
+            ]);
+            crate::packfile::set_remove_fail_after(1);
+            assert!(storage.collect_unreferenced_segments(&segments, &verified).is_err());
+        }
+        crate::packfile::set_remove_fail_after(0);
+        let recovered = Storage::open(directory.path(), config).unwrap();
+        assert!(!recovered.contains_cas(&account, &first_id).unwrap());
+        assert!(!recovered.contains_cas(&account, &second_id).unwrap());
+        assert_eq!(recovered.segment_count().unwrap(), 0);
+        assert!(recovered.verify_integrity().is_ok());
     }
 
     #[test]

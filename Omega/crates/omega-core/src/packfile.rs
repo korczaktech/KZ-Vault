@@ -1,10 +1,22 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[cfg(test)]
+static REMOVE_FAIL_AFTER: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn set_remove_fail_after(count: usize) {
+    REMOVE_FAIL_AFTER.store(count, Ordering::SeqCst);
+}
 
 pub(crate) const RECORD_MAGIC: &[u8; 4] = b"OMGP";
-pub(crate) const RECORD_VERSION: u8 = 1;
-pub(crate) const RECORD_HEADER_SIZE: usize = 66;
+pub(crate) const LEGACY_RECORD_VERSION: u8 = 1;
+pub(crate) const RECORD_VERSION: u8 = 2;
+pub(crate) const LEGACY_RECORD_HEADER_SIZE: usize = 66;
+pub(crate) const RECORD_HEADER_SIZE: usize = 98;
 
 pub(crate) struct SegmentManager {
     directory: PathBuf,
@@ -126,6 +138,13 @@ impl SegmentManager {
                 if !referenced.contains(&id) {
                     fs::remove_file(entry.path())?;
                     removed += 1;
+                    #[cfg(test)]
+                    if REMOVE_FAIL_AFTER.load(Ordering::SeqCst) > 0
+                        && REMOVE_FAIL_AFTER.fetch_sub(1, Ordering::SeqCst) == 1
+                    {
+                        REMOVE_FAIL_AFTER.store(0, Ordering::SeqCst);
+                        return Err(io::Error::other("falha injetada durante remocao fisica de packfile"));
+                    }
                 }
             }
         }
