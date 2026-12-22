@@ -1999,7 +1999,10 @@ mod tests {
             b"omega-gc-delete-v1",
         )
         .unwrap();
-        std::fs::File::open(&tombstone_dir).unwrap().sync_all().unwrap();
+        std::fs::File::open(&tombstone_dir)
+            .unwrap()
+            .sync_all()
+            .unwrap();
         fs::remove_file(directory.path().join("index.redb")).unwrap();
 
         let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
