@@ -925,6 +925,7 @@ fn is_recoverable_index_corruption(reason: &str) -> bool {
         "invalid magic",
         "malformed database",
         "damaged database",
+        "invalid data",
     ]
     .iter()
     .any(|marker| reason.contains(marker))
