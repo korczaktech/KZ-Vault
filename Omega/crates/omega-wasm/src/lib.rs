@@ -65,9 +65,143 @@ pub fn limites_chunks(
     Ok(limites)
 }
 
+/// Sessao de chunking incremental para arquivos lidos em partes pelo navegador.
+#[wasm_bindgen]
+pub struct SessaoChunking {
+    buffer: Vec<u8>,
+    offset_base: u64,
+    config: ChunkingConfig,
+}
+
+#[wasm_bindgen]
+impl SessaoChunking {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        tamanho_minimo: u32,
+        tamanho_medio: u32,
+        tamanho_maximo: u32,
+    ) -> Result<SessaoChunking, JsValue> {
+        let config = ChunkingConfig {
+            min_size: tamanho_minimo as usize,
+            average_size: tamanho_medio as usize,
+            max_size: tamanho_maximo as usize,
+        };
+        split_content(&[], config).map_err(JsValue::from_str)?;
+        Ok(Self {
+            buffer: Vec::new(),
+            offset_base: 0,
+            config,
+        })
+    }
+
+    /// Recebe o proximo fragmento e retorna pares offset/tamanho ja estaveis.
+    ///
+    /// Cada fragmento de entrada deve ter no maximo tamanho_maximo bytes.
+    /// Defina finalizar como true no ultimo fragmento para liberar o restante.
+    pub fn enviar(
+        &mut self,
+        dados: &[u8],
+        finalizar: bool,
+    ) -> Result<Vec<u32>, JsValue> {
+        if dados.len() > self.config.max_size {
+            return Err(JsValue::from_str(
+                "fragmento de entrada excede tamanho_maximo",
+            ));
+        }
+        self.buffer.extend_from_slice(dados);
+
+        let safe_end = if finalizar {
+            self.buffer.len()
+        } else {
+            self.buffer.len().saturating_sub(self.config.max_size)
+        };
+        let chunks = split_content(&self.buffer, self.config).map_err(JsValue::from_str)?;
+        let mut limites = Vec::new();
+        let mut consumed = 0_usize;
+
+        for chunk in chunks {
+            let end = chunk
+                .offset
+                .checked_add(chunk.bytes.len())
+                .ok_or_else(|| JsValue::from_str("limite de chunk excedido"))?;
+            if end > safe_end {
+                break;
+            }
+            let offset = self.offset_base
+                .checked_add(chunk.offset as u64)
+                .ok_or_else(|| JsValue::from_str("offset do arquivo excedido"))?;
+            limites.push(
+                u32::try_from(offset)
+                    .map_err(|_| JsValue::from_str("arquivo excede limite WASM de 4 GiB"))?,
+            );
+            limites.push(
+                u32::try_from(chunk.bytes.len())
+                    .map_err(|_| JsValue::from_str("chunk excede limite WASM de 4 GiB"))?,
+            );
+            consumed = end;
+        }
+
+        if consumed > 0 {
+            self.buffer.drain(..consumed);
+            self.offset_base = self.offset_base
+                .checked_add(consumed as u64)
+                .ok_or_else(|| JsValue::from_str("offset do arquivo excedido"))?;
+        }
+
+        if finalizar && !self.buffer.is_empty() {
+            return Err(JsValue::from_str(
+                "chunk final nao foi completamente processado",
+            ));
+        }
+        Ok(limites)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::versao_estrutural;
+    use super::{SessaoChunking, versao_estrutural};
+    use omega_core::{ChunkingConfig, split_content};
+
+    #[test]
+    fn sessao_incremental_reproduz_limites_do_arquivo() {
+        let mut state = 0x9876_5432_u32;
+        let content = (0..1024 * 1024)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect::<Vec<_>>();
+        let config = ChunkingConfig {
+            min_size: 8 * 1024,
+            average_size: 32 * 1024,
+            max_size: 64 * 1024,
+        };
+        let expected = split_content(&content, config).expect("chunking de referencia");
+        let mut session = SessaoChunking::new(8 * 1024, 32 * 1024, 64 * 1024)
+            .expect("sessao criada");
+        let mut actual = Vec::new();
+
+        for fragment in content.chunks(16 * 1024) {
+            actual.extend(session.enviar(fragment, false).expect("fragmento processado"));
+            assert!(session.buffer.len() <= 2 * config.max_size);
+        }
+        actual.extend(session.enviar(&[], true).expect("finalizacao"));
+
+        let expected = expected
+            .into_iter()
+            .flat_map(|chunk| [chunk.offset as u32, chunk.bytes.len() as u32])
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+        assert!(session.buffer.is_empty());
+    }
+
+    #[test]
+    fn sessao_rejeita_fragmento_maior_que_o_limite() {
+        let mut session = SessaoChunking::new(8, 16, 32).expect("sessao criada");
+        assert!(session.enviar(&[0; 33], false).is_err());
+    }
 
     #[test]
     fn expoe_versao_do_pacote() {
