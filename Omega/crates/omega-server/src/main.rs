@@ -1649,6 +1649,9 @@ async fn run_garbage_collection(
         );
     }
     let _gc_guard = state.gc_lock.lock().await;
+    if let Err(error) = state.storage.seal_active_segment() {
+        return storage_error(error);
+    }
     let inventory = match state
         .storage
         .garbage_collection_inventory(minimum_age_seconds)
