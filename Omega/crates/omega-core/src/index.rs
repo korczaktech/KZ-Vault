@@ -202,12 +202,18 @@ impl PersistentIndex {
     }
 
     pub(crate) fn block_entries(&self) -> Result<Vec<(Vec<u8>, IndexEntry)>, StorageError> {
-        let transaction = self.database.begin_read()
+        let transaction = self
+            .database
+            .begin_read()
             .map_err(|error| StorageError::Index(error.to_string()))?;
-        let table = transaction.open_table(BLOCKS)
+        let table = transaction
+            .open_table(BLOCKS)
             .map_err(|error| StorageError::Index(error.to_string()))?;
         let mut entries = Vec::new();
-        for item in table.iter().map_err(|error| StorageError::Index(error.to_string()))? {
+        for item in table
+            .iter()
+            .map_err(|error| StorageError::Index(error.to_string()))?
+        {
             let (key, value) = item.map_err(|error| StorageError::Index(error.to_string()))?;
             entries.push((key.value().to_vec(), decode_entry(value.value())?));
         }
@@ -217,12 +223,15 @@ impl PersistentIndex {
     pub(crate) fn cas_entries(&self) -> Result<Vec<(Vec<u8>, [u8; 16])>, StorageError> {
         let transaction = self.database.begin_read()
             .map_err(|error| StorageError::Index(error.to_string()))?;
-        let table = transaction.open_table(CAS)
+        let table = transaction
+            .open_table(CAS)
             .map_err(|error| StorageError::Index(error.to_string()))?;
         let mut entries = Vec::new();
         for item in table.iter().map_err(|error| StorageError::Index(error.to_string()))? {
             let (key, value) = item.map_err(|error| StorageError::Index(error.to_string()))?;
-            let block_id = value.value().try_into()
+            let block_id = value
+                .value()
+                .try_into()
                 .map_err(|_| StorageError::Corrupt("identificador CAS invalido".to_owned()))?;
             entries.push((key.value().to_vec(), block_id));
         }
@@ -232,28 +241,44 @@ impl PersistentIndex {
     pub(crate) fn segment_ranges(&self) -> Result<HashMap<u64, Vec<(u64, u64)>>, StorageError> {
         let mut ranges: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
         for (_, entry) in self.block_entries()? {
-            ranges.entry(entry.segment_id).or_default().push((entry.offset, entry.record_len));
+            ranges
+                .entry(entry.segment_id)
+                .or_default()
+                .push((entry.offset, entry.record_len));
         }
         Ok(ranges)
     }
 
     pub(crate) fn segment_ids(&self) -> Result<HashSet<u64>, StorageError> {
-        Ok(self.block_entries()?.into_iter().map(|(_, entry)| entry.segment_id).collect())
+        Ok(self
+            .block_entries()?
+            .into_iter()
+            .map(|(_, entry)| entry.segment_id)
+            .collect())
     }
 
-    pub(crate) fn remove_segments(&self, segment_ids: &HashSet<u64>) -> Result<usize, StorageError> {
+    pub(crate) fn remove_segments(
+        &self,
+        segment_ids: &HashSet<u64>,
+    ) -> Result<usize, StorageError> {
         if segment_ids.is_empty() {
             return Ok(0);
         }
-        let transaction = self.database.begin_write()
+        let transaction = self
+            .database
+            .begin_write()
             .map_err(|error| StorageError::Index(error.to_string()))?;
         let mut removed_blocks = HashSet::new();
         let mut removed_count = 0;
         {
-            let mut blocks = transaction.open_table(BLOCKS)
+            let mut blocks = transaction
+                .open_table(BLOCKS)
                 .map_err(|error| StorageError::Index(error.to_string()))?;
             let mut keys_to_remove = Vec::new();
-            for item in blocks.iter().map_err(|error| StorageError::Index(error.to_string()))? {
+            for item in blocks
+                .iter()
+                .map_err(|error| StorageError::Index(error.to_string()))?
+            {
                 let (key, value) = item.map_err(|error| StorageError::Index(error.to_string()))?;
                 let entry = decode_entry(value.value())?;
                 if segment_ids.contains(&entry.segment_id) {
@@ -261,25 +286,34 @@ impl PersistentIndex {
                     if bytes.len() < 16 {
                         return Err(StorageError::Corrupt("chave de bloco invalida".to_owned()));
                     }
-                    let block_id: [u8; 16] = bytes[bytes.len() - 16..].try_into()
-                        .map_err(|_| StorageError::Corrupt("identificador de bloco invalido".to_owned()))?;
+                    let block_id: [u8; 16] =
+                        bytes[bytes.len() - 16..].try_into().map_err(|_| {
+                            StorageError::Corrupt("identificador de bloco invalido".to_owned())
+                        })?;
                     removed_blocks.insert(block_id);
                     keys_to_remove.push(bytes.to_vec());
                 }
             }
             removed_count = keys_to_remove.len();
             for key in keys_to_remove {
-                blocks.remove(key.as_slice())
+                blocks
+                    .remove(key.as_slice())
                     .map_err(|error| StorageError::Index(error.to_string()))?;
             }
         }
         {
-            let mut cas = transaction.open_table(CAS)
+            let mut cas = transaction
+                .open_table(CAS)
                 .map_err(|error| StorageError::Index(error.to_string()))?;
             let mut keys_to_remove = Vec::new();
-            for item in cas.iter().map_err(|error| StorageError::Index(error.to_string()))? {
+            for item in cas
+                .iter()
+                .map_err(|error| StorageError::Index(error.to_string()))?
+            {
                 let (key, value) = item.map_err(|error| StorageError::Index(error.to_string()))?;
-                let block_id: [u8; 16] = value.value().try_into()
+                let block_id: [u8; 16] = value
+                    .value()
+                    .try_into()
                     .map_err(|_| StorageError::Corrupt("identificador CAS invalido".to_owned()))?;
                 if removed_blocks.contains(&block_id) {
                     keys_to_remove.push(key.value().to_vec());
@@ -297,12 +331,15 @@ impl PersistentIndex {
                     *target ^= source;
                 }
             }
-            let mut meta = transaction.open_table(META)
+            let mut meta = transaction
+                .open_table(META)
                 .map_err(|error| StorageError::Index(error.to_string()))?;
             meta.insert(CAS_FINGERPRINT_KEY, fingerprint.as_slice())
                 .map_err(|error| StorageError::Index(error.to_string()))?;
         }
-        transaction.commit().map_err(|error| StorageError::Index(error.to_string()))?;
+        transaction
+            .commit()
+            .map_err(|error| StorageError::Index(error.to_string()))?;
         Ok(removed_count)
     }
 
