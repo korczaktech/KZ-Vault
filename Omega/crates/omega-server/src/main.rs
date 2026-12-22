@@ -1,5 +1,774 @@
 #![forbid(unsafe_code)]
 
-fn main() {
-    println!("Omega: fundacao estrutural inicializada");
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::extract::{Extension, Path as RoutePath, Request, State};
+use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
+use omega_core::{AccountId, Storage, StorageConfig, StorageError, encrypted_content_id};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use tokio::net::TcpListener;
+use tokio::time::sleep;
+use uuid::Uuid;
+
+#[derive(Clone)]
+struct AppConfig {
+    jwt_secret: Vec<u8>,
+    jwt_issuer: String,
+    jwt_audience: String,
+    callback_url: String,
+    callback_authorization: Option<String>,
+    data_dir: PathBuf,
+    bind: SocketAddr,
+}
+
+impl AppConfig {
+    fn from_env() -> Result<Self, String> {
+        let jwt_secret = std::env::var("OMEGA_JWT_SECRET")
+            .map_err(|_| "OMEGA_JWT_SECRET nao configurado".to_owned())?;
+        if jwt_secret.len() < 32 {
+            return Err("OMEGA_JWT_SECRET deve possuir ao menos 32 bytes".to_owned());
+        }
+        let callback_url = std::env::var("ALPHA_CORE_COMMIT_URL")
+            .map_err(|_| "ALPHA_CORE_COMMIT_URL nao configurado".to_owned())?;
+        if !callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1") {
+            return Err("ALPHA_CORE_COMMIT_URL deve usar HTTPS (HTTP somente para loopback)".to_owned());
+        }
+        let bind = std::env::var("OMEGA_BIND")
+            .unwrap_or_else(|_| "0.0.0.0:10000".to_owned())
+            .parse()
+            .map_err(|_| "OMEGA_BIND invalido".to_owned())?;
+        Ok(Self {
+            jwt_secret: jwt_secret.into_bytes(),
+            jwt_issuer: std::env::var("OMEGA_JWT_ISSUER").unwrap_or_else(|_| "korczaktech".to_owned()),
+            jwt_audience: std::env::var("OMEGA_JWT_AUDIENCE").unwrap_or_else(|_| "alpha-core".to_owned()),
+            callback_url,
+            callback_authorization: std::env::var("ALPHA_CORE_AUTHORIZATION").ok(),
+            data_dir: std::env::var("OMEGA_DATA_DIR").unwrap_or_else(|_| "./omega-data".to_owned()).into(),
+            bind,
+        })
+    }
+}
+
+#[derive(Clone, Deserialize)]
+struct Claims {
+    #[serde(rename = "sub")]
+    subject: String,
+    #[serde(rename = "app")]
+    application: String,
+    #[serde(rename = "chave_id")]
+    key_id: String,
+    #[serde(rename = "permissoes")]
+    permissions: Vec<String>,
+    #[serde(rename = "exp")]
+    expires_at: u64,
+    #[serde(rename = "iss")]
+    issuer: String,
+    #[serde(rename = "aud")]
+    audience: String,
+}
+
+#[derive(Clone)]
+struct AuthenticatedAccount {
+    account: String,
+}
+
+#[derive(Clone)]
+struct AppState {
+    storage: Arc<Storage>,
+    commits: Arc<CommitStore>,
+    config: AppConfig,
+    http: Client,
+    in_flight: Arc<Mutex<HashSet<String>>>,
+}
+
+impl AppState {
+    fn open(config: AppConfig) -> Result<Self, String> {
+        fs::create_dir_all(&config.data_dir).map_err(|error| error.to_string())?;
+        let storage_dir = config.data_dir.join("storage");
+        let commit_dir = config.data_dir.join("commits");
+        let storage = Storage::open(storage_dir, StorageConfig::default())
+            .map_err(|error| error.to_string())?;
+        let commits = CommitStore::open(commit_dir).map_err(|error| error.to_string())?;
+        let http = Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            storage: Arc::new(storage),
+            commits: Arc::new(commits),
+            config,
+            http,
+            in_flight: Arc::new(Mutex::new(HashSet::new())),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+struct ManifestChunk {
+    cas_id: String,
+    offset: u64,
+    length: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+struct FileManifest {
+    file_id: String,
+    file_name: String,
+    content_type: String,
+    size: u64,
+    chunks: Vec<ManifestChunk>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct StoredCommit {
+    account: String,
+    idempotency_key: String,
+    manifest_hash: String,
+    manifest: FileManifest,
+    created_at_unix: u64,
+    callback_delivered: bool,
+}
+
+struct CommitStore {
+    root: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl CommitStore {
+    fn open(root: impl AsRef<Path>) -> Result<Self, String> {
+        fs::create_dir_all(root.as_ref()).map_err(|error| error.to_string())?;
+        Ok(Self {
+            root: root.as_ref().to_path_buf(),
+            lock: Mutex::new(()),
+        })
+    }
+
+    fn path_for(&self, account: &str, key: &str) -> PathBuf {
+        let mut hash = blake3::Hasher::new();
+        hash.update(account.as_bytes());
+        hash.update(&[0]);
+        hash.update(key.as_bytes());
+        self.root.join(format!("{}.json", hex::encode(hash.finalize().as_bytes())))
+    }
+
+    fn persist(&self, account: &str, key: &str, manifest: FileManifest) -> Result<(StoredCommit, bool), StoreError> {
+        let _guard = self.lock.lock().map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
+        let serialized = serde_json::to_vec(&manifest).map_err(|error| StoreError::Io(error.to_string()))?;
+        let manifest_hash = blake3::hash(&serialized).to_hex().to_string();
+        let path = self.path_for(account, key);
+        if path.exists() {
+            let existing: StoredCommit = read_json(&path)?;
+            if existing.manifest_hash != manifest_hash {
+                return Err(StoreError::Conflict);
+            }
+            return Ok((existing, false));
+        }
+        let created_at_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| StoreError::Io(error.to_string()))?
+            .as_secs();
+        let commit = StoredCommit {
+            account: account.to_owned(),
+            idempotency_key: key.to_owned(),
+            manifest_hash,
+            manifest,
+            created_at_unix,
+            callback_delivered: false,
+        };
+        write_json_atomic(&path, &commit)?;
+        Ok((commit, true))
+    }
+
+    fn get(&self, account: &str, key: &str) -> Result<Option<StoredCommit>, StoreError> {
+        let path = self.path_for(account, key);
+        if !path.exists() {
+            return Ok(None);
+        }
+        read_json(&path).map(Some)
+    }
+
+    fn pending(&self) -> Result<Vec<StoredCommit>, StoreError> {
+        let mut pending = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|error| StoreError::Io(error.to_string()))? {
+            let entry = entry.map_err(|error| StoreError::Io(error.to_string()))?;
+            if !entry.file_type().map_err(|error| StoreError::Io(error.to_string()))?.is_file()
+                || entry.path().extension().and_then(|value| value.to_str()) != Some("json")
+            {
+                continue;
+            }
+            let commit: StoredCommit = read_json(&entry.path())?;
+            if !commit.callback_delivered {
+                pending.push(commit);
+            }
+        }
+        Ok(pending)
+    }
+
+    fn mark_delivered(&self, commit: &StoredCommit) -> Result<(), StoreError> {
+        let _guard = self.lock.lock().map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
+        let path = self.path_for(&commit.account, &commit.idempotency_key);
+        let mut current: StoredCommit = read_json(&path)?;
+        current.callback_delivered = true;
+        write_json_atomic(&path, &current)
+    }
+}
+
+#[derive(Debug)]
+enum StoreError {
+    Io(String),
+    Conflict,
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, StoreError> {
+    let bytes = fs::read(path).map_err(|error| StoreError::Io(error.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|error| StoreError::Io(error.to_string()))
+}
+
+fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+    let bytes = serde_json::to_vec(value).map_err(|error| StoreError::Io(error.to_string()))?;
+    let temporary = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+    let mut file = File::create(&temporary).map_err(|error| StoreError::Io(error.to_string()))?;
+    file.write_all(&bytes).map_err(|error| StoreError::Io(error.to_string()))?;
+    file.sync_all().map_err(|error| StoreError::Io(error.to_string()))?;
+    fs::rename(&temporary, path).map_err(|error| StoreError::Io(error.to_string()))?;
+    if let Some(parent) = path.parent() {
+        File::open(parent).and_then(|directory| directory.sync_all())
+            .map_err(|error| StoreError::Io(error.to_string()))?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    codigo: &'static str,
+    mensagem: String,
+}
+
+fn error_response(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
+    (status, Json(ErrorBody { codigo: code, mensagem: message.into() })).into_response()
+}
+
+async fn authenticate(State(state): State<AppState>, mut request: Request<Body>, next: Next) -> Response {
+    let token = request.headers().get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    let Some(token) = token else {
+        return error_response(StatusCode::UNAUTHORIZED, "token_ausente", "Bearer token obrigatorio");
+    };
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.set_issuer(&[state.config.jwt_issuer.as_str()]);
+    validation.set_audience(&[state.config.jwt_audience.as_str()]);
+    validation.leeway = 0;
+    let decoded = decode::<Claims>(
+        token,
+        &DecodingKey::from_secret(&state.config.jwt_secret),
+        &validation,
+    );
+    let Ok(decoded) = decoded else {
+        return error_response(StatusCode::UNAUTHORIZED, "token_invalido", "Token Alpha Core invalido ou expirado");
+    };
+    let claims = decoded.claims;
+    if claims.subject.trim().is_empty()
+        || claims.application.trim().is_empty()
+        || claims.key_id.trim().is_empty()
+        || claims.permissions.is_empty()
+        || !(claims.permissions.iter().any(|permission| permission == "omega:acessar" || permission == "vault:acessar" || permission == "gateway:acessar" || permission == "admin:*"))
+    {
+        return error_response(StatusCode::FORBIDDEN, "permissao_insuficiente", "Token sem permissao de acesso ao Omega");
+    }
+    request.extensions_mut().insert(AuthenticatedAccount { account: claims.subject });
+    next.run(request).await
+}
+
+#[derive(Deserialize)]
+struct ProbeRequest {
+    chunks: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ProbeItem {
+    cas_id: String,
+    exists: bool,
+}
+
+#[derive(Serialize)]
+struct ProbeResponse {
+    chunks: Vec<ProbeItem>,
+}
+
+async fn probe(
+    State(state): State<AppState>,
+    Extension(identity): Extension<AuthenticatedAccount>,
+    Json(request): Json<ProbeRequest>,
+) -> Response {
+    if request.chunks.is_empty() || request.chunks.len() > 512 {
+        return error_response(StatusCode::BAD_REQUEST, "lote_invalido", "Informe entre 1 e 512 identificadores CAS");
+    }
+    let account = match AccountId::new(identity.account) {
+        Ok(account) => account,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error),
+    };
+    let mut results = Vec::with_capacity(request.chunks.len());
+    for value in request.chunks {
+        let bytes = match hex::decode(&value) {
+            Ok(bytes) if bytes.len() == 32 => bytes,
+            _ => return error_response(StatusCode::BAD_REQUEST, "cas_invalido", "Cada CAS deve conter 64 caracteres hexadecimais"),
+        };
+        let mut cas = [0_u8; 32];
+        cas.copy_from_slice(&bytes);
+        let exists = match state.storage.might_contain_cas(&account, &cas) {
+            Ok(false) => false,
+            Ok(true) => match state.storage.contains_cas(&account, &cas) {
+                Ok(value) => value,
+                Err(error) => return storage_error(error),
+            },
+            Err(error) => return storage_error(error),
+        };
+        results.push(ProbeItem { cas_id: value.to_ascii_lowercase(), exists });
+    }
+    Json(ProbeResponse { chunks: results }).into_response()
+}
+
+async fn upload_chunk(
+    State(state): State<AppState>,
+    Extension(identity): Extension<AuthenticatedAccount>,
+    RoutePath(cas_text): RoutePath<String>,
+    body: Bytes,
+) -> Response {
+    let cas_bytes = match hex::decode(&cas_text) {
+        Ok(bytes) if bytes.len() == 32 => bytes,
+        _ => return error_response(StatusCode::BAD_REQUEST, "cas_invalido", "CAS deve conter 64 caracteres hexadecimais"),
+    };
+    let mut expected = [0_u8; 32];
+    expected.copy_from_slice(&cas_bytes);
+    let actual = match encrypted_content_id(&body) {
+        Ok(value) => value,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, "payload_invalido", error.to_string()),
+    };
+    if actual != expected {
+        return error_response(StatusCode::BAD_REQUEST, "cas_divergente", "CAS da rota nao corresponde ao payload cifrado");
+    }
+    let account = match AccountId::new(identity.account) {
+        Ok(account) => account,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error),
+    };
+    match state.storage.put_encrypted_payload(&account, &body) {
+        Ok(block_id) => (StatusCode::CREATED, Json(serde_json::json!({
+            "block_id": block_id.to_string(),
+            "cas_id": cas_text.to_ascii_lowercase(),
+            "persistido": true
+        }))).into_response(),
+        Err(error) => storage_error(error),
+    }
+}
+
+async fn download_chunk(
+    State(state): State<AppState>,
+    Extension(identity): Extension<AuthenticatedAccount>,
+    RoutePath(cas_text): RoutePath<String>,
+) -> Response {
+    let bytes = match hex::decode(&cas_text) {
+        Ok(bytes) if bytes.len() == 32 => bytes,
+        _ => return error_response(StatusCode::BAD_REQUEST, "cas_invalido", "CAS deve conter 64 caracteres hexadecimais"),
+    };
+    let mut cas = [0_u8; 32];
+    cas.copy_from_slice(&bytes);
+    let account = match AccountId::new(identity.account) {
+        Ok(account) => account,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error),
+    };
+    match state.storage.get_by_cas(&account, &cas) {
+        Ok(payload) => {
+            let mut response = (StatusCode::OK, payload).into_response();
+            response.headers_mut().insert("content-type", "application/octet-stream".parse().expect("header valido"));
+            response.headers_mut().insert("etag", format!("\"{}\" ", cas_text.to_ascii_lowercase()).trim().parse().expect("ETag valido"));
+            response
+        }
+        Err(StorageError::NotFound) => error_response(StatusCode::NOT_FOUND, "chunk_nao_encontrado", "Chunk nao encontrado"),
+        Err(error) => storage_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct CommitRequest {
+    manifest: FileManifest,
+}
+
+#[derive(Serialize)]
+struct CommitResponse {
+    idempotency_key: String,
+    file_id: String,
+    estado: &'static str,
+    callback_pendente: bool,
+    repetido: bool,
+}
+
+async fn commit_manifest(
+    State(state): State<AppState>,
+    Extension(identity): Extension<AuthenticatedAccount>,
+    headers: HeaderMap,
+    Json(request): Json<CommitRequest>,
+) -> Response {
+    let Some(key) = headers.get("idempotency-key").and_then(|value| value.to_str().ok()) else {
+        return error_response(StatusCode::BAD_REQUEST, "idempotency_key_ausente", "Header Idempotency-Key obrigatorio");
+    };
+    if key.len() < 16 || key.len() > 128 || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')) {
+        return error_response(StatusCode::BAD_REQUEST, "idempotency_key_invalida", "Idempotency-Key deve ter 16 a 128 caracteres ASCII seguros");
+    }
+    if let Err(message) = validate_manifest(&request.manifest) {
+        return error_response(StatusCode::BAD_REQUEST, "manifesto_invalido", message);
+    }
+    let account = match AccountId::new(identity.account.clone()) {
+        Ok(account) => account,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error),
+    };
+    let mut missing = Vec::new();
+    for chunk in &request.manifest.chunks {
+        let decoded = hex::decode(&chunk.cas_id).expect("manifesto validado");
+        let mut cas = [0_u8; 32];
+        cas.copy_from_slice(&decoded);
+        match state.storage.contains_cas(&account, &cas) {
+            Ok(true) => {}
+            Ok(false) => missing.push(chunk.cas_id.to_ascii_lowercase()),
+            Err(error) => return storage_error(error),
+        }
+    }
+    if !missing.is_empty() {
+        return (StatusCode::CONFLICT, Json(serde_json::json!({
+            "codigo": "missing_chunks",
+            "mensagem": "O manifesto referencia chunks ausentes no indice autoritativo",
+            "chunks": missing
+        }))).into_response();
+    }
+    let (commit, created) = match state.commits.persist(&identity.account, key, request.manifest) {
+        Ok(result) => result,
+        Err(StoreError::Conflict) => return error_response(StatusCode::CONFLICT, "idempotency_conflict", "A chave ja foi usada com outro manifesto"),
+        Err(StoreError::Io(error)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "commit_persistencia_falhou", error),
+    };
+    schedule_delivery(state.clone(), commit.clone());
+    let response = CommitResponse {
+        idempotency_key: key.to_owned(),
+        file_id: commit.manifest.file_id,
+        estado: "persistido",
+        callback_pendente: !commit.callback_delivered,
+        repetido: !created,
+    };
+    (if created { StatusCode::CREATED } else { StatusCode::OK }, Json(response)).into_response()
+}
+
+async fn notify_commit(
+    State(state): State<AppState>,
+    Extension(identity): Extension<AuthenticatedAccount>,
+    RoutePath(key): RoutePath<String>,
+) -> Response {
+    let commit = match state.commits.get(&identity.account, &key) {
+        Ok(Some(commit)) => commit,
+        Ok(None) => return error_response(StatusCode::NOT_FOUND, "commit_nao_encontrado", "Commit nao encontrado para esta conta"),
+        Err(StoreError::Io(error)) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "commit_leitura_falhou", error),
+        Err(StoreError::Conflict) => return error_response(StatusCode::CONFLICT, "commit_invalido", "Registro de commit inconsistente"),
+    };
+    schedule_delivery(state, commit);
+    (StatusCode::ACCEPTED, Json(serde_json::json!({"estado":"notificacao_agendada"}))).into_response()
+}
+
+fn validate_manifest(manifest: &FileManifest) -> Result<(), String> {
+    if manifest.file_id.trim().is_empty() || manifest.file_id.len() > 128 {
+        return Err("file_id deve conter entre 1 e 128 caracteres".to_owned());
+    }
+    if manifest.file_name.trim().is_empty() || manifest.file_name.len() > 1024 {
+        return Err("file_name deve conter entre 1 e 1024 caracteres".to_owned());
+    }
+    if manifest.content_type.trim().is_empty() || manifest.content_type.len() > 255 {
+        return Err("content_type deve conter entre 1 e 255 caracteres".to_owned());
+    }
+    if manifest.chunks.len() > 65_536 {
+        return Err("manifesto excede 65.536 chunks".to_owned());
+    }
+    let mut expected_offset = 0_u64;
+    for chunk in &manifest.chunks {
+        if chunk.length == 0 || chunk.offset != expected_offset {
+            return Err("chunks devem ser contiguos, ordenados e possuir comprimento positivo".to_owned());
+        }
+        if hex::decode(&chunk.cas_id).map_or(true, |bytes| bytes.len() != 32) {
+            return Err("cas_id deve conter 64 caracteres hexadecimais".to_owned());
+        }
+        expected_offset = expected_offset.checked_add(chunk.length)
+            .ok_or_else(|| "soma dos comprimentos excede o limite".to_owned())?;
+    }
+    if expected_offset != manifest.size {
+        return Err("soma dos chunks deve corresponder ao tamanho do arquivo".to_owned());
+    }
+    if manifest.size == 0 && !manifest.chunks.is_empty() {
+        return Err("arquivo vazio nao pode conter chunks".to_owned());
+    }
+    Ok(())
+}
+
+fn storage_error(error: StorageError) -> Response {
+    match error {
+        StorageError::NotFound => error_response(StatusCode::NOT_FOUND, "chunk_nao_encontrado", "Chunk nao encontrado"),
+        StorageError::InvalidConfiguration(message) => error_response(StatusCode::BAD_REQUEST, "payload_invalido", message),
+        other => error_response(StatusCode::INTERNAL_SERVER_ERROR, "armazenamento_indisponivel", other.to_string()),
+    }
+}
+
+fn schedule_delivery(state: AppState, commit: StoredCommit) {
+    if commit.callback_delivered || state.config.callback_url.is_empty() {
+        return;
+    }
+    let key = format!("{}:{}", commit.account, commit.idempotency_key);
+    let Ok(mut in_flight) = state.in_flight.lock() else {
+        return;
+    };
+    if !in_flight.insert(key.clone()) {
+        return;
+    }
+    drop(in_flight);
+    tokio::spawn(async move {
+        deliver_commit(state.clone(), commit).await;
+        if let Ok(mut in_flight) = state.in_flight.lock() {
+            in_flight.remove(&key);
+        }
+    });
+}
+
+async fn deliver_commit(state: AppState, commit: StoredCommit) {
+    let mut delay_seconds = 1_u64;
+    loop {
+        let mut request = state.http.post(&state.config.callback_url).json(&serde_json::json!({
+            "account_id": commit.account,
+            "idempotency_key": commit.idempotency_key,
+            "manifest": commit.manifest,
+            "manifest_hash": commit.manifest_hash,
+            "created_at_unix": commit.created_at_unix
+        }));
+        if let Some(authorization) = &state.config.callback_authorization {
+            request = request.header(AUTHORIZATION, authorization);
+        }
+        match request.send().await {
+            Ok(response) if response.status().is_success() => {
+                if let Err(error) = state.commits.mark_delivered(&commit) {
+                    eprintln!("Omega: nao foi possivel confirmar callback: {error:?}");
+                }
+                return;
+            }
+            Ok(response) if response.status().is_client_error() && response.status() != StatusCode::TOO_MANY_REQUESTS => {
+                eprintln!("Omega: callback recusado permanentemente com {}", response.status());
+                return;
+            }
+            Ok(response) => {
+                eprintln!("Omega: callback temporariamente indisponivel: {}", response.status());
+            }
+            Err(error) => {
+                eprintln!("Omega: falha de callback: {error}");
+            }
+        }
+        sleep(Duration::from_secs(delay_seconds)).await;
+        delay_seconds = (delay_seconds.saturating_mul(2)).min(60);
+    }
+}
+
+async fn retry_pending_callbacks(state: AppState) {
+    loop {
+        match state.commits.pending() {
+            Ok(commits) => {
+                for commit in commits {
+                    schedule_delivery(state.clone(), commit);
+                }
+            }
+            Err(error) => eprintln!("Omega: falha ao consultar outbox: {error:?}"),
+        }
+        sleep(Duration::from_secs(2)).await;
+    }
+}
+
+fn build_router(state: AppState) -> Router {
+    let protected = Router::new()
+        .route("/api/v1/chunks/probe", post(probe))
+        .route("/api/v1/chunks/{cas_id}", put(upload_chunk).get(download_chunk))
+        .route("/api/v1/manifests/commit", post(commit_manifest))
+        .route("/api/v1/commits/{key}/notify", post(notify_commit))
+        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
+        .with_state(state.clone());
+    Router::new()
+        .route("/health", get(|| async { Json(serde_json::json!({"service":"omega","status":"ok"})) }))
+        .merge(protected)
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024 + 49))
+        .with_state(state)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = AppConfig::from_env().map_err(std::io::Error::other)?;
+    let bind = config.bind;
+    let state = AppState::open(config).map_err(std::io::Error::other)?;
+    tokio::spawn(retry_pending_callbacks(state.clone()));
+    let listener = TcpListener::bind(bind).await?;
+    println!("Omega HTTP escutando em {bind}");
+    axum::serve(listener, build_router(state))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+    use jsonwebtoken::{EncodingKey, Header, encode};
+    use omega_core::{AccountMasterKey, encrypt_chunk};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tower::ServiceExt;
+
+    fn test_state(directory: &Path) -> AppState {
+        let config = AppConfig {
+            jwt_secret: b"segredo-de-teste-com-mais-de-32-bytes".to_vec(),
+            jwt_issuer: "korczaktech".to_owned(),
+            jwt_audience: "alpha-core".to_owned(),
+            callback_url: String::new(),
+            callback_authorization: None,
+            data_dir: directory.to_path_buf(),
+            bind: "127.0.0.1:0".parse().unwrap(),
+        };
+        AppState::open(config).unwrap()
+    }
+
+    fn token() -> String {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let claims = serde_json::json!({
+            "sub":"conta-teste",
+            "app":"vault",
+            "chave_id":"vault-test-key",
+            "permissoes":["omega:acessar"],
+            "exp":now + 300,
+            "iss":"korczaktech",
+            "aud":"alpha-core"
+        });
+        encode(&Header::new(Algorithm::HS256), &claims, &EncodingKey::from_secret(b"segredo-de-teste-com-mais-de-32-bytes")).unwrap()
+    }
+
+    fn request(method: &str, uri: &str, body: Vec<u8>) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(AUTHORIZATION, format!("Bearer {}", token()))
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn exige_token_alpha_core_valido() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let response = build_router(state)
+            .oneshot(Request::builder().uri("/api/v1/chunks/probe").method("POST").body(Body::from(r#"{"chunks":["00"]}"#)).unwrap())
+            .await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn envia_consulta_e_commita_manifesto_idempotente() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let key = AccountMasterKey::from_slice(&[7_u8; 32]).unwrap();
+        let encrypted = encrypt_chunk(&AccountId::new("conta-teste").unwrap(), &key, b"conteudo do arquivo").unwrap();
+        let cas = hex::encode(encrypted_content_id(&encrypted).unwrap());
+        let upload = build_router(state.clone())
+            .oneshot(Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/chunks/{cas}"))
+                .header(AUTHORIZATION, format!("Bearer {}", token()))
+                .header("content-type", "application/octet-stream")
+                .body(Body::from(encrypted.clone())).unwrap())
+            .await.unwrap();
+        assert_eq!(upload.status(), StatusCode::CREATED);
+
+        let probe = build_router(state.clone()).oneshot(request("POST", "/api/v1/chunks/probe", serde_json::to_vec(&serde_json::json!({"chunks":[cas]})).unwrap())).await.unwrap();
+        assert_eq!(probe.status(), StatusCode::OK);
+        let body = to_bytes(probe.into_body(), 1024 * 1024).await.unwrap();
+        assert!(String::from_utf8(body.to_vec()).unwrap().contains("\"exists\":true"));
+
+        let manifest = serde_json::json!({"manifest":{
+            "file_id":"arquivo-1","file_name":"teste.bin","content_type":"application/octet-stream","size":19,
+            "chunks":[{"cas_id":cas,"offset":0,"length":19}]
+        }});
+        let mut first = request("POST", "/api/v1/manifests/commit", serde_json::to_vec(&manifest).unwrap());
+        first.headers_mut().insert("idempotency-key", "chave-idempotencia-0001".parse().unwrap());
+        let first_response = build_router(state.clone()).oneshot(first).await.unwrap();
+        assert_eq!(first_response.status(), StatusCode::CREATED);
+        let mut second = request("POST", "/api/v1/manifests/commit", serde_json::to_vec(&manifest).unwrap());
+        second.headers_mut().insert("idempotency-key", "chave-idempotencia-0001".parse().unwrap());
+        let second_response = build_router(state).oneshot(second).await.unwrap();
+        assert_eq!(second_response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn falso_positivo_ou_chunk_ausente_retorna_409_missing_chunks() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let manifest = serde_json::json!({"manifest":{
+            "file_id":"arquivo-2","file_name":"teste.bin","content_type":"application/octet-stream","size":4,
+            "chunks":[{"cas_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","offset":0,"length":4}]
+        }});
+        let mut request = request("POST", "/api/v1/manifests/commit", serde_json::to_vec(&manifest).unwrap());
+        request.headers_mut().insert("idempotency-key", "chave-idempotencia-0002".parse().unwrap());
+        let response = build_router(state).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert!(String::from_utf8(body.to_vec()).unwrap().contains("missing_chunks"));
+    }
+
+    #[tokio::test]
+    async fn rejeita_reutilizacao_da_chave_com_manifesto_diferente() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let manifest = FileManifest {
+            file_id: "arquivo-a".to_owned(),
+            file_name: "a.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        state.commits.persist("conta-teste", "chave-idempotencia-0003", manifest.clone()).unwrap();
+        let mut altered = manifest;
+        altered.file_id = "arquivo-b".to_owned();
+        assert!(matches!(state.commits.persist("conta-teste", "chave-idempotencia-0003", altered), Err(StoreError::Conflict)));
+    }
+
+    #[test]
+    fn valida_manifesto_contiguo_e_tamanho_total() {
+        let manifest = FileManifest {
+            file_id: "arquivo".to_owned(),
+            file_name: "arquivo.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 5,
+            chunks: vec![ManifestChunk {
+                cas_id: "00".repeat(32),
+                offset: 0,
+                length: 5,
+            }],
+        };
+        assert!(validate_manifest(&manifest).is_ok());
+        let mut invalid = manifest;
+        invalid.chunks[0].offset = 1;
+        assert!(validate_manifest(&invalid).is_err());
+    }
 }
