@@ -2830,6 +2830,18 @@ mod tests {
     }
 
     #[test]
+    fn lease_expirado_e_limpo_sem_reiniciar_o_servidor() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LeaseStore::open(directory.path()).unwrap();
+        let mut lease = store.acquire("conta-a", vec!["d".repeat(64)], 300).unwrap();
+        let path = store.path_for(&lease.lease_id);
+        lease.expires_at_unix = 0;
+        write_json_atomic(&path, &lease).unwrap();
+        assert!(store.active_pairs().unwrap().is_empty());
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn lease_expirado_e_removido_na_recuperacao() {
         let directory = tempfile::tempdir().unwrap();
         let lease_id;
