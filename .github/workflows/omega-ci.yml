@@ -51,6 +51,10 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Diagnose compiler types
+        if: failure()
+        run: find target/debug/deps -maxdepth 1 -name "*.long-type-*.txt" -print -exec cat {} \;
+
       - name: Run tests
         run: cargo test --workspace
 
