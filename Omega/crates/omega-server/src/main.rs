@@ -364,7 +364,10 @@ impl CommitStore {
         let mut references = HashSet::new();
         for entry in fs::read_dir(&self.root).map_err(|error| StoreError::Io(error.to_string()))? {
             let entry = entry.map_err(|error| StoreError::Io(error.to_string()))?;
-            if !entry.file_type().map_err(|error| StoreError::Io(error.to_string()))?.is_file()
+            if !entry
+                .file_type()
+                .map_err(|error| StoreError::Io(error.to_string()))?
+                .is_file()
                 || entry.path().extension().and_then(|value| value.to_str()) != Some("json")
             {
                 continue;
@@ -1668,7 +1671,11 @@ async fn run_garbage_collection(
     match state.commits.pending_references() {
         Ok(references) => protegidos.extend(references),
         Err(StoreError::Io(error)) => {
-            return error_response(StatusCode::SERVICE_UNAVAILABLE, "outbox_indisponivel", error);
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "outbox_indisponivel",
+                error,
+            );
         }
         Err(StoreError::Conflict) => {
             return error_response(
@@ -1707,7 +1714,9 @@ async fn run_garbage_collection(
                 }
             };
             for cas in batch {
-                if !referenced.contains(cas) && !protegidos.contains(&(account.clone(), cas.clone())) {
+                if !referenced.contains(cas)
+                    && !protegidos.contains(&(account.clone(), cas.clone()))
+                {
                     orfaos_verificados.insert((account.clone(), cas.clone()));
                 }
             }
