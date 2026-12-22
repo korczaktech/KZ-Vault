@@ -31,6 +31,8 @@ struct CabecalhosAssinados {
     x_versao_assinatura: String,
     #[serde(rename = "x-assinatura")]
     x_assinatura: String,
+    #[serde(rename = "Idempotency-Key", skip_serializing_if = "Option::is_none")]
+    idempotency_key: Option<String>,
 }
 
 fn campo_canonico_valido(valor: &str) -> bool {
@@ -46,6 +48,7 @@ struct DadosAssinatura<'a> {
     data: &'a str,
     nonce: &'a str,
     token: &'a str,
+    idempotency_key: Option<&'a str>,
     corpo: &'a [u8],
     semente_privada: &'a [u8],
 }
@@ -60,6 +63,7 @@ fn assinar_conteudo(dados: DadosAssinatura<'_>) -> Result<String, String> {
         data,
         nonce,
         token,
+        idempotency_key,
         corpo,
         semente_privada,
     } = dados;
@@ -89,9 +93,21 @@ fn assinar_conteudo(dados: DadosAssinatura<'_>) -> Result<String, String> {
     semente.fill(0);
     let hash_token = hex::encode(Sha256::digest(token.as_bytes()));
     let hash_corpo = hex::encode(Sha256::digest(corpo));
-    let canonico = format!(
-        "ALPHA-CORE-REQUEST-V1\n{metodo}\n{caminho}\n{aplicativo}\n{versao}\n{identificador_chave}\n{data}\n{nonce}\n{hash_token}\n{hash_corpo}"
-    );
+    let canonico = if let Some(chave_idempotencia) = idempotency_key {
+        if chave_idempotencia.len() < 16
+            || chave_idempotencia.len() > 128
+            || !chave_idempotencia.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        {
+            return Err("Idempotency-Key invalida".to_owned());
+        }
+        format!(
+            "ALPHA-CORE-REQUEST-V2\n{metodo}\n{caminho}\n{aplicativo}\n{versao}\n{identificador_chave}\n{data}\n{nonce}\n{chave_idempotencia}\n{hash_token}\n{hash_corpo}"
+        )
+    } else {
+        format!(
+            "ALPHA-CORE-REQUEST-V1\n{metodo}\n{caminho}\n{aplicativo}\n{versao}\n{identificador_chave}\n{data}\n{nonce}\n{hash_token}\n{hash_corpo}"
+        )
+    };
     Ok(BASE64.encode(chave.sign(canonico.as_bytes()).to_bytes()))
 }
 
@@ -125,6 +141,7 @@ pub fn assinar_requisicao(
         data: &data,
         nonce: &nonce,
         token,
+        idempotency_key: None,
         corpo,
         semente_privada,
     })
@@ -138,6 +155,58 @@ pub fn assinar_requisicao(
         x_nonce: nonce,
         x_versao_assinatura: "1".to_owned(),
         x_assinatura: assinatura,
+        idempotency_key: None,
+    };
+    serde_wasm_bindgen::to_value(&cabecalhos).map_err(|error| JsValue::from_str(&error.to_string()))
+}
+
+
+#[allow(clippy::too_many_arguments)]
+#[wasm_bindgen]
+pub fn assinar_requisicao_com_idempotencia(
+    metodo: &str,
+    caminho: &str,
+    aplicativo: &str,
+    versao: &str,
+    identificador_chave: &str,
+    token: &str,
+    idempotency_key: &str,
+    corpo: &[u8],
+    semente_privada: &[u8],
+) -> Result<JsValue, JsValue> {
+    let mut nonce_bytes = [0_u8; 16];
+    getrandom::getrandom(&mut nonce_bytes)
+        .map_err(|error| JsValue::from_str(&format!("falha ao gerar nonce: {error}")))?;
+    let nonce = hex::encode(nonce_bytes);
+    let instante = js_sys::Date::now() / 1000.0;
+    if !instante.is_finite() || instante < 0.0 {
+        return Err(JsValue::from_str("relogio do navegador invalido"));
+    }
+    let data = (instante.floor() as u64).to_string();
+    let assinatura = assinar_conteudo(DadosAssinatura {
+        metodo,
+        caminho,
+        aplicativo,
+        versao,
+        identificador_chave,
+        data: &data,
+        nonce: &nonce,
+        token,
+        idempotency_key: Some(idempotency_key),
+        corpo,
+        semente_privada,
+    })
+    .map_err(|error| JsValue::from_str(&error))?;
+    let cabecalhos = CabecalhosAssinados {
+        authorization: format!("Bearer {token}"),
+        x_aplicativo: aplicativo.to_owned(),
+        x_versao_aplicativo: versao.to_owned(),
+        x_chave_id: identificador_chave.to_owned(),
+        x_data_assinatura: data,
+        x_nonce: nonce,
+        x_versao_assinatura: "2".to_owned(),
+        x_assinatura: assinatura,
+        idempotency_key: Some(idempotency_key.to_owned()),
     };
     serde_wasm_bindgen::to_value(&cabecalhos).map_err(|error| JsValue::from_str(&error.to_string()))
 }
@@ -342,6 +411,7 @@ mod tests {
             data: date,
             nonce,
             token,
+            idempotency_key: None,
             corpo: body,
             semente_privada: &seed,
         })
@@ -373,6 +443,7 @@ mod tests {
             data: "1800000000",
             nonce: "0123456789abcdef",
             token: "jwt",
+            idempotency_key: None,
             corpo: b"",
             semente_privada: &[1_u8; 31],
         });
