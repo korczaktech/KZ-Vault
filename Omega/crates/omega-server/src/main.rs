@@ -1708,7 +1708,6 @@ mod tests {
         );
     }
 
-
     #[tokio::test]
     async fn assinatura_v2_impede_alteracao_do_idempotency_key() {
         use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -1716,7 +1715,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = test_state(directory.path());
         let signing_key = SigningKey::from_bytes(&[8_u8; 32]);
-        let agora = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let agora = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let token = encode(
             &Header::new(Algorithm::HS256),
             &serde_json::json!({
