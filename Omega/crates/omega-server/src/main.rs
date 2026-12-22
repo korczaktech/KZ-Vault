@@ -7,9 +7,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::Mutex as AsyncMutex;
 #[cfg(test)]
 use tokio::sync::Barrier;
+use tokio::sync::Mutex as AsyncMutex;
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, Path as RoutePath, Request, State};
@@ -2898,10 +2898,7 @@ mod tests {
 
         let upload_entered = Arc::new(Barrier::new(2));
         let upload_release = Arc::new(Barrier::new(2));
-        state.upload_barrier = Some((
-            Arc::clone(&upload_entered),
-            Arc::clone(&upload_release),
-        ));
+        state.upload_barrier = Some((Arc::clone(&upload_entered), Arc::clone(&upload_release)));
         let upload_state = state.clone();
         let upload_cas = cas_hex.clone();
         let upload_bytes = encrypted.clone();
