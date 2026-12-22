@@ -3002,7 +3002,14 @@ mod tests {
             ))
             .await
             .unwrap();
-        assert_eq!(ausente.status(), StatusCode::CONFLICT);
+        assert_eq!(ausente.status(), StatusCode::CREATED);
+        assert!(
+            state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), "f".repeat(64)))
+        );
     }
 
     #[test]
