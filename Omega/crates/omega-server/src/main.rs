@@ -785,6 +785,7 @@ mod tests {
             .unwrap()
     }
 
+    #[tokio::test]
     async fn exige_token_alpha_core_valido() {
         let directory = tempfile::tempdir().unwrap();
         let state = test_state(directory.path());
