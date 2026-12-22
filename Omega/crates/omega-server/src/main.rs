@@ -1086,6 +1086,11 @@ async fn introspect_client_token(
     _version: &str,
     key_id: &str,
 ) -> Result<CachedIdentity, IntrospectionError> {
+    if state.config.introspection_url.starts_with("test-unavailable://") {
+        return Err(IntrospectionError::Unavailable(
+            "falha de introspeccao simulada em teste".to_owned(),
+        ));
+    }
     let mut validation = Validation::new(Algorithm::HS256);
     validation.set_issuer(&[state.config.jwt_issuer.as_str()]);
     validation.set_audience(&[state.config.jwt_audience.as_str()]);
