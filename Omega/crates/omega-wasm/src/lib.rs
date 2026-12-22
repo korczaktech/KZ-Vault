@@ -2,7 +2,9 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey};
+#[cfg(test)]
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -15,12 +17,19 @@ use wasm_bindgen::prelude::*;
 #[derive(Serialize)]
 struct CabecalhosAssinados {
     authorization: String,
+    #[serde(rename = "x-aplicativo")]
     x_aplicativo: String,
+    #[serde(rename = "x-versao-aplicativo")]
     x_versao_aplicativo: String,
+    #[serde(rename = "x-chave-id")]
     x_chave_id: String,
+    #[serde(rename = "x-data-assinatura")]
     x_data_assinatura: String,
+    #[serde(rename = "x-nonce")]
     x_nonce: String,
+    #[serde(rename = "x-versao-assinatura")]
     x_versao_assinatura: String,
+    #[serde(rename = "x-assinatura")]
     x_assinatura: String,
 }
 
@@ -291,9 +300,7 @@ impl SessaoChunking {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        SessaoChunking, cifrar_chunk, identificador_cas, validar_entrada, versao_estrutural,
-    };
+    use super::*;
     use omega_core::{ChunkingConfig, split_content};
 
     #[test]
