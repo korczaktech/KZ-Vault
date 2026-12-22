@@ -6,6 +6,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tokio::sync::Mutex as AsyncMutex;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes, to_bytes};
@@ -41,6 +42,7 @@ struct AppConfig {
     #[allow(dead_code)]
     introspection_url: String,
     callback_url: String,
+    gc_verify_url: String,
     callback_token: String,
     callback_application: String,
     callback_version: String,
@@ -61,9 +63,14 @@ impl AppConfig {
             std::env::var("ALPHA_CORE_INTROSPECTION_URL").unwrap_or_else(|_| {
                 "https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect".to_owned()
             });
+        let gc_verify_url = std::env::var("ALPHA_CORE_GC_VERIFY_URL").unwrap_or_else(|_| {
+            "https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/gc/verify-orphans".to_owned()
+        });
         if (!callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1"))
             || (!introspection_url.starts_with("https://")
                 && !introspection_url.starts_with("http://127.0.0.1"))
+            || (!gc_verify_url.starts_with("https://")
+                && !gc_verify_url.starts_with("http://127.0.0.1"))
         {
             return Err(
                 "URLs do Alpha Core devem usar HTTPS (HTTP somente para loopback)".to_owned(),
@@ -114,6 +121,7 @@ impl AppConfig {
             jwt_audience: String::new(),
             introspection_url,
             callback_url,
+            gc_verify_url,
             callback_token,
             callback_application,
             callback_version,
@@ -184,6 +192,8 @@ struct AppState {
     in_flight: Arc<Mutex<HashSet<String>>>,
     nonces: Arc<Mutex<HashMap<String, u64>>>,
     token_cache: Arc<Mutex<HashMap<String, CachedIdentity>>>,
+    leases: Arc<LeaseStore>,
+    gc_lock: Arc<AsyncMutex<()>>,
 }
 
 impl AppState {
@@ -194,6 +204,7 @@ impl AppState {
         let storage = Storage::open(storage_dir, StorageConfig::default())
             .map_err(|error| error.to_string())?;
         let commits = CommitStore::open(commit_dir).map_err(|error| error.to_string())?;
+        let leases = LeaseStore::open(config.data_dir.join("leases")).map_err(|error| error.to_string())?;
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
@@ -207,6 +218,8 @@ impl AppState {
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             nonces: Arc::new(Mutex::new(HashMap::new())),
             token_cache: Arc::new(Mutex::new(HashMap::new())),
+            leases: Arc::new(leases),
+            gc_lock: Arc::new(AsyncMutex::new(())),
         })
     }
 }
@@ -383,6 +396,128 @@ impl CommitStore {
         current.callback_delivered = true;
         write_json_atomic(&path, &current)
     }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct LeaseRecord {
+    lease_id: String,
+    account: String,
+    cas_ids: Vec<String>,
+    created_at_unix: u64,
+    expires_at_unix: u64,
+}
+
+struct LeaseStore {
+    root: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl LeaseStore {
+    fn open(root: impl AsRef<Path>) -> Result<Self, String> {
+        fs::create_dir_all(root.as_ref()).map_err(|error| error.to_string())?;
+        let store = Self { root: root.as_ref().to_path_buf(), lock: Mutex::new(()) };
+        store.remove_expired()?;
+        Ok(store)
+    }
+
+    fn path_for(&self, lease_id: &str) -> PathBuf {
+        self.root.join(format!("{lease_id}.json"))
+    }
+
+    fn acquire(&self, account: &str, cas_ids: Vec<String>, ttl_seconds: u64) -> Result<LeaseRecord, String> {
+        if account.trim().is_empty() || account.len() > 256 {
+            return Err("conta invalida para lease".to_owned());
+        }
+        if cas_ids.is_empty() || cas_ids.len() > 512 {
+            return Err("lease deve proteger de 1 a 512 chunks".to_owned());
+        }
+        if !(30..=3600).contains(&ttl_seconds) {
+            return Err("TTL de lease deve estar entre 30 e 3600 segundos".to_owned());
+        }
+        if cas_ids.iter().any(|cas| cas.len() != 64 || !cas.bytes().all(|byte| byte.is_ascii_hexdigit())) {
+            return Err("identificador CAS invalido no lease".to_owned());
+        }
+        let _guard = self.lock.lock().map_err(|_| "trava de leases indisponivel".to_owned())?;
+        let now = unix_now();
+        let mut unique = cas_ids.into_iter().map(|cas| cas.to_ascii_lowercase()).collect::<HashSet<_>>();
+        if unique.len() > 512 {
+            return Err("lease excede 512 chunks distintos".to_owned());
+        }
+        let record = LeaseRecord {
+            lease_id: Uuid::new_v4().to_string(),
+            account: account.to_owned(),
+            cas_ids: unique.drain().collect(),
+            created_at_unix: now,
+            expires_at_unix: now.saturating_add(ttl_seconds),
+        };
+        write_json_atomic(&self.path_for(&record.lease_id), &record)
+            .map_err(|error| error.to_string())?;
+        Ok(record)
+    }
+
+    fn release(&self, account: &str, lease_id: &str) -> Result<bool, String> {
+        let _guard = self.lock.lock().map_err(|_| "trava de leases indisponivel".to_owned())?;
+        let path = self.path_for(lease_id);
+        if !path.exists() {
+            return Ok(false);
+        }
+        let record: LeaseRecord = read_json(&path).map_err(|error| error.to_string())?;
+        if record.account != account {
+            return Err("lease pertence a outra conta".to_owned());
+        }
+        fs::remove_file(path).map_err(|error| error.to_string())?;
+        File::open(&self.root).and_then(|directory| directory.sync_all())
+            .map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+
+    fn active_pairs(&self) -> Result<HashSet<(String, String)>, String> {
+        let _guard = self.lock.lock().map_err(|_| "trava de leases indisponivel".to_owned())?;
+        let now = unix_now();
+        let mut active = HashSet::new();
+        for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            if !entry.file_type().map_err(|error| error.to_string())?.is_file()
+                || entry.path().extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let lease: LeaseRecord = read_json(&entry.path()).map_err(|error| error.to_string())?;
+            if lease.expires_at_unix > now {
+                for cas in lease.cas_ids {
+                    active.insert((lease.account.clone(), cas));
+                }
+            }
+        }
+        Ok(active)
+    }
+
+    fn remove_expired(&self) -> Result<usize, String> {
+        let _guard = self.lock.lock().map_err(|_| "trava de leases indisponivel".to_owned())?;
+        let now = unix_now();
+        let mut removed = 0;
+        for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            if !entry.file_type().map_err(|error| error.to_string())?.is_file()
+                || entry.path().extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let lease: LeaseRecord = read_json(&entry.path()).map_err(|error| error.to_string())?;
+            if lease.expires_at_unix <= now {
+                fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            File::open(&self.root).and_then(|directory| directory.sync_all())
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(removed)
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |value| value.as_secs())
 }
 
 #[derive(Debug)]
