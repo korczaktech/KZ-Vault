@@ -566,7 +566,9 @@ fn validar_requisicao(
     if let Some(key) = &idempotency_key {
         if key.len() < 16
             || key.len() > 128
-            || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
         {
             return Err(error_response(
                 StatusCode::BAD_REQUEST,
@@ -1166,25 +1168,23 @@ async fn commit_manifest(
         let mut cas = [0_u8; 32];
         cas.copy_from_slice(&decoded);
         match state.storage.get_by_cas(&account, &cas) {
-            Ok(payload) => {
-                match validar_comprimento_chunk(chunk.length, payload.len()) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        return error_response(
-                            StatusCode::BAD_REQUEST,
-                            "comprimento_chunk_invalido",
-                            "O comprimento declarado no manifesto nao corresponde ao chunk armazenado",
-                        );
-                    }
-                    Err(message) => {
-                        return error_response(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "chunk_corrompido",
-                            message,
-                        );
-                    }
+            Ok(payload) => match validar_comprimento_chunk(chunk.length, payload.len()) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return error_response(
+                        StatusCode::BAD_REQUEST,
+                        "comprimento_chunk_invalido",
+                        "O comprimento declarado no manifesto nao corresponde ao chunk armazenado",
+                    );
                 }
-            }
+                Err(message) => {
+                    return error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "chunk_corrompido",
+                        message,
+                    );
+                }
+            },
             Err(StorageError::NotFound) => missing.push(chunk.cas_id.to_ascii_lowercase()),
             Err(error) => return storage_error(error),
         }
@@ -1278,11 +1278,17 @@ async fn notify_commit(
         .into_response()
 }
 
-fn validar_comprimento_chunk(comprimento_declarado: u64, tamanho_cifrado: usize) -> Result<bool, String> {
+fn validar_comprimento_chunk(
+    comprimento_declarado: u64,
+    tamanho_cifrado: usize,
+) -> Result<bool, String> {
     let tamanho_original = tamanho_cifrado
         .checked_sub(49)
         .ok_or_else(|| "Payload cifrado menor que o cabecalho e a tag AEAD".to_owned())?;
-    Ok(u64::try_from(tamanho_original).map_err(|error| error.to_string())? == comprimento_declarado)
+    Ok(
+        u64::try_from(tamanho_original).map_err(|error| error.to_string())?
+            == comprimento_declarado,
+    )
 }
 
 fn validate_manifest(manifest: &FileManifest) -> Result<(), String> {
@@ -2236,7 +2242,10 @@ mod tests {
         };
         let key = "chave-notificacao-http-01";
         let (commit, _) = state.commits.persist("conta-teste", key, manifest).unwrap();
-        state.commits.mark_blocked(&commit, "HTTP 401".to_owned()).unwrap();
+        state
+            .commits
+            .mark_blocked(&commit, "HTTP 401".to_owned())
+            .unwrap();
         let identity = AuthenticatedAccount {
             account: "conta-teste".to_owned(),
             application: "vault".to_owned(),
