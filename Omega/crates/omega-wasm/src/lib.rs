@@ -436,7 +436,7 @@ mod tests {
     #[test]
     fn assinatura_v2_vincula_idempotency_key_ao_conteudo_assinado() {
         let seed = [0x31_u8; 32];
-        let dados = |key: &str| super::DadosAssinatura {
+        let primeira = super::assinar_conteudo(super::DadosAssinatura {
             metodo: "POST",
             caminho: "/api/v1/manifests/commit",
             aplicativo: "vault",
@@ -445,12 +445,25 @@ mod tests {
             data: "1800000000",
             nonce: "0123456789abcdef0123456789abcdef",
             token: "jwt-de-teste",
-            idempotency_key: Some(key),
+            idempotency_key: Some("commit-chave-00000001"),
             corpo: br#"{"manifest":{"size":0,"chunks":[]}}"#,
             semente_privada: &seed,
-        };
-        let primeira = super::assinar_conteudo(dados("commit-chave-00000001")).unwrap();
-        let segunda = super::assinar_conteudo(dados("commit-chave-00000002")).unwrap();
+        })
+        .unwrap();
+        let segunda = super::assinar_conteudo(super::DadosAssinatura {
+            metodo: "POST",
+            caminho: "/api/v1/manifests/commit",
+            aplicativo: "vault",
+            versao: "1.0.0",
+            identificador_chave: "vault-key-01",
+            data: "1800000000",
+            nonce: "0123456789abcdef0123456789abcdef",
+            token: "jwt-de-teste",
+            idempotency_key: Some("commit-chave-00000002"),
+            corpo: br#"{"manifest":{"size":0,"chunks":[]}}"#,
+            semente_privada: &seed,
+        })
+        .unwrap();
         assert_ne!(primeira, segunda);
         let cabecalhos = super::CabecalhosAssinados {
             authorization: "Bearer jwt-de-teste".to_owned(),
