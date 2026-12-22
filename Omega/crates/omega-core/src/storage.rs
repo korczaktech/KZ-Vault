@@ -1396,7 +1396,10 @@ mod tests {
         let reopened = Storage::open(directory.path(), StorageConfig::default())
             .expect("indice vazio reconstruido a partir dos packfiles");
         assert!(reopened.contains_cas(&account, &identifier).unwrap());
-        assert_eq!(reopened.get_by_cas(&account, &identifier).unwrap(), encrypted);
+        assert_eq!(
+            reopened.get_by_cas(&account, &identifier).unwrap(),
+            encrypted
+        );
     }
 
     #[test]
