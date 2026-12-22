@@ -1548,12 +1548,6 @@ async fn acquire_lease(
     Json(request): Json<LeaseRequest>,
 ) -> Response {
     let _gc_guard = state.gc_lock.lock().await;
-    let account = match AccountId::new(identity.account.clone()) {
-        Ok(account) => account,
-        Err(error) => {
-            return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error.to_string());
-        }
-    };
     if request.cas_ids.iter().any(|cas| {
         cas.len() != 64 || !cas.bytes().all(|byte| byte.is_ascii_hexdigit())
     }) {
