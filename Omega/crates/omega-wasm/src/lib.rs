@@ -2,9 +2,9 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ed25519_dalek::{Signer, SigningKey};
 #[cfg(test)]
 use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::{Signer, SigningKey};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -49,7 +49,16 @@ fn assinar_conteudo(
     corpo: &[u8],
     semente_privada: &[u8],
 ) -> Result<String, String> {
-    for campo in [metodo, caminho, aplicativo, versao, identificador_chave, data, nonce, token] {
+    for campo in [
+        metodo,
+        caminho,
+        aplicativo,
+        versao,
+        identificador_chave,
+        data,
+        nonce,
+        token,
+    ] {
         if !campo_canonico_valido(campo) {
             return Err("campo da assinatura vazio ou com quebra de linha".to_owned());
         }
@@ -115,8 +124,7 @@ pub fn assinar_requisicao(
         x_versao_assinatura: "1".to_owned(),
         x_assinatura: assinatura,
     };
-    serde_wasm_bindgen::to_value(&cabecalhos)
-        .map_err(|error| JsValue::from_str(&error.to_string()))
+    serde_wasm_bindgen::to_value(&cabecalhos).map_err(|error| JsValue::from_str(&error.to_string()))
 }
 
 /// Identifica a versao da interface WASM do Omega.
@@ -332,7 +340,11 @@ mod tests {
         let canonical = format!(
             "ALPHA-CORE-REQUEST-V1\nPOST\n/api/v1/chunks/probe?lote=1\nvault\n1.0.0\nvault-key-01\n{date}\n{nonce}\n{token_hash}\n{body_hash}"
         );
-        assert!(verifying_key.verify_strict(canonical.as_bytes(), &signature).is_ok());
+        assert!(
+            verifying_key
+                .verify_strict(canonical.as_bytes(), &signature)
+                .is_ok()
+        );
     }
 
     #[test]
