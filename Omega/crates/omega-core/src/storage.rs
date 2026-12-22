@@ -122,6 +122,8 @@ pub struct Storage {
     bloom_path: PathBuf,
     write_lock: Mutex<()>,
     gc_gate: RwLock<()>,
+    #[cfg(test)]
+    failpoint: AtomicUsize,
     recovered_orphan_segments: usize,
     recovered_tail_segments: usize,
 }
@@ -214,6 +216,8 @@ impl Storage {
             bloom_path,
             write_lock: Mutex::new(()),
             gc_gate: RwLock::new(()),
+            #[cfg(test)]
+            failpoint: AtomicUsize::new(0),
             recovered_orphan_segments,
             recovered_tail_segments,
         };
@@ -727,10 +731,10 @@ impl Storage {
         }
         File::open(&tombstone_dir)?.sync_all()?;
         File::open(&self.root)?.sync_all()?;
-        trigger_gc_failpoint(1)?;
+        self.trigger_gc_failpoint(1)?;
 
         let removed = self.index.remove_segments(segment_ids)?;
-        trigger_gc_failpoint(2)?;
+        self.trigger_gc_failpoint(2)?;
         let remaining_cas = self.index.cas_keys()?;
         let rebuilt = BloomFilter::from_keys(&remaining_cas);
         rebuilt.persist(&self.bloom_path)?;
@@ -744,7 +748,7 @@ impl Storage {
             .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?;
         packs.remove_unreferenced(&self.index.segment_ids()?)?;
         drop(packs);
-        trigger_gc_failpoint(4)?;
+        self.trigger_gc_failpoint(4)?;
         clear_gc_tombstones(&self.root)?;
         Ok(removed)
     }
@@ -970,26 +974,26 @@ fn is_recoverable_index_corruption(reason: &str) -> bool {
     .any(|marker| reason.contains(marker))
 }
 
-#[cfg(test)]
-static GC_FAILPOINT: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(test)]
-pub(crate) fn set_gc_failpoint(stage: usize) {
-    GC_FAILPOINT.store(stage, Ordering::SeqCst);
-}
-
-fn trigger_gc_failpoint(stage: usize) -> Result<(), StorageError> {
+impl Storage {
     #[cfg(test)]
-    if GC_FAILPOINT
-        .compare_exchange(stage, 0, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
-    {
-        return Err(StorageError::Io(io::Error::other(format!(
-            "falha injetada no estagio {stage} do GC"
-        ))));
+    pub(crate) fn set_gc_failpoint(&self, stage: usize) {
+        self.failpoint.store(stage, Ordering::SeqCst);
     }
-    let _ = stage;
-    Ok(())
+
+    fn trigger_gc_failpoint(&self, stage: usize) -> Result<(), StorageError> {
+        #[cfg(test)]
+        if self
+            .failpoint
+            .compare_exchange(stage, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            return Err(StorageError::Io(io::Error::other(format!(
+                "falha injetada no estagio {stage} do GC"
+            ))));
+        }
+        let _ = stage;
+        Ok(())
+    }
 }
 
 fn clear_gc_tombstones(root: &Path) -> Result<(), StorageError> {
@@ -2291,14 +2295,13 @@ mod tests {
                 segments.insert(inventory[0].segment_id);
                 let mut verified = HashSet::new();
                 verified.insert((account.as_str().to_owned(), hex::encode(identifier)));
-                super::set_gc_failpoint(stage);
+                storage.set_gc_failpoint(stage);
                 assert!(
                     storage
                         .collect_unreferenced_segments(&segments, &verified)
                         .is_err()
                 );
             }
-            super::set_gc_failpoint(0);
             let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
             if stage == 1 {
                 assert!(recovered.contains_cas(&account, &identifier).unwrap());

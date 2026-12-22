@@ -43,6 +43,7 @@ struct AppConfig {
     introspection_url: String,
     callback_url: String,
     gc_verify_url: String,
+    upload_lease_ttl_secs: u64,
     callback_token: String,
     callback_application: String,
     callback_version: String,
@@ -67,6 +68,13 @@ impl AppConfig {
             "https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/gc/verify-orphans"
                 .to_owned()
         });
+        let upload_lease_ttl_secs = std::env::var("OMEGA_UPLOAD_LEASE_TTL_SECS")
+            .unwrap_or_else(|_| "300".to_owned())
+            .parse::<u64>()
+            .map_err(|_| "OMEGA_UPLOAD_LEASE_TTL_SECS deve ser um inteiro".to_owned())?;
+        if !(30..=3600).contains(&upload_lease_ttl_secs) {
+            return Err("OMEGA_UPLOAD_LEASE_TTL_SECS deve estar entre 30 e 3600 segundos".to_owned());
+        }
         if (!callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1"))
             || (!introspection_url.starts_with("https://")
                 && !introspection_url.starts_with("http://127.0.0.1"))
@@ -123,6 +131,7 @@ impl AppConfig {
             introspection_url,
             callback_url,
             gc_verify_url,
+            upload_lease_ttl_secs,
             callback_token,
             callback_application,
             callback_version,
@@ -1289,7 +1298,7 @@ async fn upload_chunk(
             let lease = match state.leases.acquire(
                 &identity.account,
                 vec![cas_text.to_ascii_lowercase()],
-                300,
+                state.config.upload_lease_ttl_secs,
             ) {
                 Ok(lease) => lease,
                 Err(error) => {
@@ -2133,6 +2142,7 @@ mod tests {
             introspection_url: String::new(),
             callback_url,
             gc_verify_url,
+            upload_lease_ttl_secs: 300,
             callback_token: "token-omega-test".to_owned(),
             callback_application: "vault".to_owned(),
             callback_version: "1.0.0".to_owned(),
