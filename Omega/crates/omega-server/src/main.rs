@@ -1267,6 +1267,10 @@ fn schedule_delivery(state: AppState, commit: StoredCommit) {
     });
 }
 
+fn proximo_backoff_segundos(atual: u64) -> u64 {
+    atual.saturating_mul(2).min(60)
+}
+
 async fn deliver_commit(state: AppState, commit: StoredCommit) {
     let mut delay_seconds = 1_u64;
     loop {
@@ -1369,7 +1373,7 @@ async fn deliver_commit(state: AppState, commit: StoredCommit) {
             }
         }
         sleep(Duration::from_secs(delay_seconds)).await;
-        delay_seconds = (delay_seconds.saturating_mul(2)).min(60);
+        delay_seconds = proximo_backoff_segundos(delay_seconds);
     }
 }
 
@@ -1769,6 +1773,17 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[test]
+    fn retry_usa_backoff_exponencial_com_teto_de_sessenta_segundos() {
+        let mut atraso = 1;
+        let mut sequencia = vec![atraso];
+        for _ in 0..7 {
+            atraso = proximo_backoff_segundos(atraso);
+            sequencia.push(atraso);
+        }
+        assert_eq!(sequencia, vec![1, 2, 4, 8, 16, 32, 60, 60]);
     }
 
     #[test]
