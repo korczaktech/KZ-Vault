@@ -1633,8 +1633,8 @@ mod tests {
             .to_string();
         let body_hash = hex::encode(Sha256::digest(&body));
         let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
-        let idempotency_key = (uri == "/api/v1/manifests/commit")
-            .then_some("idempotency-test-key-0001");
+        let idempotency_key =
+            (uri == "/api/v1/manifests/commit").then_some("idempotency-test-key-0001");
         let (signature_version, canonical) = if let Some(key) = idempotency_key {
             (
                 "2",
