@@ -2805,15 +2805,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let account = AccountId::new("conta-teste").unwrap();
         let master_key = AccountMasterKey::new([8_u8; 32]);
-        let encrypted = encrypt_chunk(&account, &master_key, b"preservar durante indisponibilidade").unwrap();
+        let encrypted = encrypt_chunk(
+            &account,
+            &master_key,
+            b"preservar durante indisponibilidade",
+        )
+        .unwrap();
         let cas_id = encrypted_content_id(&encrypted).unwrap();
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let router = Router::new().route(
-            "/gc",
-            post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
-        );
+        let router = Router::new().route("/gc", post(|| async { StatusCode::SERVICE_UNAVAILABLE }));
         let servidor = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
@@ -2823,12 +2825,18 @@ mod tests {
             String::new(),
             format!("http://{address}/gc"),
         );
-        state.storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
         state.storage.seal_active_segment().unwrap();
         let pack_path = directory
             .path()
             .join("storage/packs/pack-0000000000000001.pack");
-        let pack = std::fs::OpenOptions::new().write(true).open(&pack_path).unwrap();
+        let pack = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pack_path)
+            .unwrap();
         pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
             .unwrap();
 
