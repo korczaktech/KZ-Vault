@@ -606,9 +606,7 @@ mod tests {
         };
         let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
 
-        let first = storage
-            .put(&account(), &[1_u8; 40])
-            .expect("bloco grande");
+        let first = storage.put(&account(), &[1_u8; 40]).expect("bloco grande");
         let second = storage
             .put(&account(), b"bloco seguinte")
             .expect("bloco seguinte");
