@@ -1980,6 +1980,33 @@ mod tests {
     }
 
     #[test]
+    fn nao_ressuscita_segmento_com_tombstone_apos_perda_do_indice() {
+        let directory = tempdir().expect("diretorio temporario");
+        let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            let encrypted = encrypt_chunk(&account(), &master_key(), b"segmento coletado").unwrap();
+            storage.put_encrypted_payload(&account(), &encrypted).unwrap();
+        }
+        assert!(pack_path.exists());
+
+        let tombstone_dir = directory.path().join("gc-tombstones");
+        fs::create_dir_all(&tombstone_dir).unwrap();
+        fs::write(
+            tombstone_dir.join("0000000000000001.delete"),
+            b"omega-gc-delete-v1",
+        )
+        .unwrap();
+        File::open(&tombstone_dir).unwrap().sync_all().unwrap();
+        fs::remove_file(directory.path().join("index.redb")).unwrap();
+
+        let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        assert_eq!(recovered.verify_integrity().unwrap().blocks_checked, 0);
+        assert!(!pack_path.exists());
+        assert!(!tombstone_dir.join("0000000000000001.delete").exists());
+    }
+
+    #[test]
     fn recupera_cauda_nao_indexada_apos_interrupcao_de_escrita() {
         let directory = tempdir().expect("diretorio temporario");
         let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
