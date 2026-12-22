@@ -33,9 +33,9 @@ pub fn split_content(content: &[u8], config: ChunkingConfig) -> Result<Vec<Chunk
         || config.min_size > config.average_size
         || config.average_size > config.max_size
         || config.max_size > u32::MAX as usize
-        || !config.min_size.is_multiple_of(2)
-        || !config.average_size.is_multiple_of(2)
-        || !config.max_size.is_multiple_of(2)
+        || config.min_size % 2 != 0
+        || config.average_size % 2 != 0
+        || config.max_size % 2 != 0
     {
         return Err("limites FastCDC invalidos");
     }

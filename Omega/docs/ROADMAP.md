@@ -32,10 +32,12 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 ## Fase 2 — Criptografia e deduplicacao (20%)
 
-- [ ] Derivacao de chaves BLAKE3 keyed (5%)
-- [ ] Criptografia ChaCha20-Poly1305 (5%)
-- [ ] Deduplicacao CAS isolada por conta (5%)
-- [ ] Chunking, edicao incremental e Bloom Filter persistente/reconstruivel (5%)
+- [x] Derivacao de chaves BLAKE3 keyed com separacao de dominios (5%)
+- [x] Criptografia autenticada ChaCha20-Poly1305 (5%)
+- [x] Deduplicacao CAS isolada por conta (5%)
+- [x] FastCDC, edicao incremental e Bloom Filter persistente/reconstruivel (5%)
+
+**Estado:** concluida (20%). Os quatro entregaveis foram implementados, testados e aprovados no GitHub Actions.
 
 ## Fase 3 — Protocolo e integracao (20%)
 

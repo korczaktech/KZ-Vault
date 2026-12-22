@@ -8,7 +8,7 @@ Omega e o motor de armazenamento distribuido da Korczak Technologies. O motor e 
 
 - **Omega (Data Plane):** recebe e persiste blocos, mantem o indice local e atende leituras.
 - **Alpha Core (Control Plane):** permanece responsavel pelas identidades, autorizacoes e referencias logicas dos arquivos.
-- **Cliente WASM:** participa das operacoes de arquivo e, nas fases correspondentes, da derivacao criptografica.
+- **Cliente WASM:** executa chunking e operacoes criptograficas no lado do cliente.
 - **Frontend:** distribuicao estatica pelo GitHub Pages.
 
 ## Fase 1 — Motor de armazenamento
@@ -17,23 +17,80 @@ O nucleo implementa tres componentes:
 
 1. **Packfiles append-only:** registros binarios versionados sao anexados a arquivos `packs/pack-<id>.pack`. Arquivos existentes nunca sao reabertos para escrita depois de reiniciar o processo.
 2. **Gerenciador de segmentos:** cria segmentos sequenciais e rotaciona antes de exceder o limite configurado. Um bloco maior que o limite do segmento pode ocupar sozinho um segmento, desde que respeite `max_block_size`.
-3. **Indice redb:** `index.redb` mapeia a chave composta por conta e identificador do bloco para segmento, offset, tamanho e checksum. A gravacao do registro e sincronizada antes do commit da transacao redb.
+3. **Indice redb:** `index.redb` mapeia a chave composta por conta e identificador do bloco para segmento, offset, tamanho e checksum.
 
-A leitura valida assinatura, versao, campos reservados, identificador, conta, tamanhos e checksum BLAKE3. Blocos repetidos ainda sao gravados separadamente; deduplicacao pertence a Fase 2.
+A leitura valida assinatura, versao, campos reservados, identificador, conta, tamanhos e checksum BLAKE3.
+
+## Fase 2 — Criptografia e deduplicacao
+
+### Derivacao de material criptografico
+
+A chave mestra da conta e fornecida pelo cliente como exatamente 32 bytes. O tipo `AccountMasterKey` zera sua memoria Rust ao ser descartado; o Omega nao persiste a chave mestra.
+
+Para cada chunk:
+
+1. Calcula-se `plaintext_hash = BLAKE3(plaintext)`.
+2. O identificador CAS e derivado com BLAKE3 keyed usando a chave mestra e o dominio `omega/account-cas-content-id/v1`.
+3. A chave ChaCha20 e derivada com BLAKE3 keyed e o dominio `omega/chunk-encryption-key/v1`.
+4. O nonce de 96 bits e derivado separadamente com BLAKE3 keyed e o dominio `omega/chunk-encryption-nonce/v1`.
+5. O AAD vincula o dominio do formato e o identificador CAS.
+
+Os dominios independentes impedem reutilizar a mesma saida derivada para papeis diferentes. O identificador CAS e keyed por conta; o hash simples do plaintext nao e armazenado como identificador publico.
+
+**Regra de uso:** a cifragem convergente e deterministica. O cliente deve consultar o CAS antes de cifrar e reutilizar o bloco existente quando houver correspondencia. Nao use a funcao de cifragem como cifragem generica de mensagens arbitrarias nem volte a cifrar um chunk que ja foi encontrado no CAS. O identificador revela igualdade de chunks dentro da mesma conta, que e a propriedade necessaria para deduplicacao.
+
+### Formato do bloco cifrado
+
+O payload cifrado possui:
+
+| Campo | Tamanho |
+|---|---:|
+| Versao do formato | 1 byte |
+| Identificador CAS keyed | 32 bytes |
+| Ciphertext ChaCha20-Poly1305, incluindo tag | Variavel |
+
+O identificador e autenticado como AAD. Na leitura, o Omega valida a tag AEAD e recalcula o identificador CAS a partir do plaintext recuperado.
+
+### Deduplicacao CAS por conta
+
+A tabela `omega_cas` no redb mapeia uma chave composta por comprimento da conta, identificador da conta e identificador CAS keyed para o BlockId fisico. O registro de bloco e a entrada CAS sao confirmados na mesma transacao redb.
+
+A escrita e serializada no processo para impedir que duas operacoes concorrentes da mesma instancia gravem o mesmo CAS ao mesmo tempo. Uma correspondencia CAS retorna o BlockId existente sem gerar outro ciphertext ou anexar outro registro. Contas distintas possuem namespaces CAS distintos.
+
+### Chunking incremental
+
+O algoritmo FastCDC (perfil v2020) divide o arquivo em chunks content-defined. Os limites padrao sao 64 KiB minimo, 256 KiB medio e 1 MiB maximo. Os parametros devem permanecer estaveis entre edicoes do mesmo arquivo para maximizar a reutilizacao.
+
+`Storage::put_file` persiste cada chunk pelo CAS e retorna offset, tamanho e BlockId. Chunks inalterados sao reutilizados; somente chunks novos sao cifrados e anexados. Manifestos de arquivo e commits atomicos pertencem a Fase 3.
+
+### Bloom Filter
+
+O Bloom Filter e um indice probabilistico auxiliar sobre as chaves CAS:
+
+- `bloom.bin` persiste versao, dimensao, quantidade de hashes, quantidade de itens, bits e checksum BLAKE3.
+- A persistencia usa arquivo temporario, sincronizacao e renomeacao.
+- Na inicializacao, o filtro so e aceito quando a contagem corresponde a quantidade de entradas CAS; caso contrario, e reconstruido a partir do indice redb autoritativo.
+- A consulta positiva e sempre confirmada no indice CAS. Falso positivo nunca significa que o chunk existe.
+- Uma interrupcao depois do commit CAS e antes da persistencia do Bloom causa divergencia de contagem e reconstrucao na proxima inicializacao.
+
+### Interface WebAssembly
+
+O cliente WASM expoe cifragem, decifragem autenticada e calculo de limites FastCDC. A chave mestra e passada pelo chamador; nao e armazenada no modulo.
 
 ## Consistencia de escrita
 
-A ordem de persistencia e:
+A ordem de persistencia de um bloco e:
 
 1. Construir o registro com identificador UUID e checksum BLAKE3.
 2. Anexar o registro ao segmento ativo.
 3. Executar `sync_data` no packfile.
-4. Inserir a localizacao e o checksum no redb.
+4. Inserir a localizacao no indice e, quando aplicavel, a chave CAS na mesma transacao redb.
 5. Confirmar a transacao redb.
+6. Atualizar o Bloom Filter em memoria; a persistencia ocorre em `flush` ou ao descartar o armazenamento.
 
 Se o processo falhar entre os passos 3 e 5, pode restar um registro sem entrada no indice. Esse registro nao e exposto por consultas; o segmento antigo nao e reutilizado depois de reiniciar. A coleta desses registros nao e feita nesta fase.
 
-## Formato do registro
+## Formato do registro Packfile
 
 | Campo | Tamanho |
 |---|---:|
@@ -47,7 +104,7 @@ Se o processo falhar entre os passos 3 e 5, pode restar um registro sem entrada 
 | Identificador da conta | Variavel |
 | Payload | Variavel |
 
-Todos os inteiros multibyte usam big-endian. O checksum cobre somente o payload.
+Todos os inteiros multibyte usam big-endian. O checksum cobre o payload persistido, cifrado ou nao.
 
 ## Limites
 
@@ -60,6 +117,6 @@ Todos os inteiros multibyte usam big-endian. O checksum cobre somente o payload.
 - A comunicacao autenticada e versionada com Alpha Core sera implementada na Fase 3.
 - Leases e verificacao de orfaos pertencem a Fase 4.
 
-## Itens fora da Fase 1
+## Itens fora das Fases 1 e 2
 
-Criptografia, deduplicacao CAS, chunking, Bloom Filter, API HTTP, manifestos, commit idempotente, callback Alpha Core, leases, GC, HTTP Range, zero-copy e redundancia nao estao incluidos.
+API HTTP, manifestos, validacao de arquivos, `409 MissingChunks`, commit idempotente, callback Alpha Core, leases, GC, HTTP Range, zero-copy, Erasure Coding e redundancia multi-no pertencem as fases posteriores.
