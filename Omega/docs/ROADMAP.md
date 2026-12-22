@@ -30,7 +30,7 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 **Estado:** concluida (20%). Os quatro entregaveis foram implementados e validados com testes de rotacao real, fronteira de capacidade, segmento exclusivo para registro grande, reinicializacao sem reescrita de segmentos anteriores, concorrencia na instancia, persistencia redb, isolamento por conta e corrupcao de cabecalho/payload.
 
-**Evidencia de CI:** execucao `51014518391`, com Rustfmt, Clippy, 38 testes do omega-core e verificacao WebAssembly aprovados.
+**Evidencia de CI:** execucao [51014518391](https://github.com/korczaktech/KZ-Vault/actions/runs/51014518391), com Rustfmt, Clippy, testes do omega-core e verificacao WebAssembly aprovados.
 
 ## Fase 2 — Criptografia e deduplicacao (20%)
 
@@ -41,7 +41,7 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 **Estado:** concluida (20%). BLAKE3 keyed vinculado a conta e com dominios separados; ChaCha20-Poly1305 executado no cliente WASM; armazenamento de producao aceita somente payload cifrado, sem receber plaintext ou chave mestra; CAS isolado por conta com consulta probabilistica e confirmacao exata; FastCDC incremental no cliente com buffer limitado a duas vezes o chunk maximo; reutilizacao de chunks inalterados; Bloom Filter v2 persistente, com fingerprint CAS atualizado na mesma transacao redb, deteccao de divergencia mesmo com contagem igual e reconstrucao de formatos antigos/corrompidos.
 
-**Evidencia de CI:** execucao `51019512730`, com Rustfmt, Clippy, 48 testes do omega-core, 5 testes do omega-wasm e verificacao WebAssembly aprovados.
+**Evidencia de CI:** execucao [51019512730](https://github.com/korczaktech/KZ-Vault/actions/runs/51019512730), com Rustfmt, Clippy, testes do omega-core, testes do omega-wasm e verificacao WebAssembly aprovados.
 
 ## Fase 3 — Protocolo e integracao (20%)
 
@@ -50,30 +50,46 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 - [x] Commit idempotente (5%)
 - [x] Callback Alpha Core, retry exponencial, idempotency key e notificacao do cliente (5%)
 
-**Estado:** concluida (20%; 60% funcional acumulado). O Omega expoe upload/consulta/probe de chunks, validacao estrutural de manifesto e confirmacao exata no indice CAS, HTTP 409 para chunks ausentes e verificacao do comprimento original de cada chunk contra o payload cifrado armazenado. O commit e idempotente e persiste em outbox duravel. O cliente WASM usa Ed25519 V1 nas operacoes comuns e Ed25519 V2 nos commits; a V2 inclui o cabecalho `Idempotency-Key` no conteudo assinado, impedindo sua alteracao sem invalidar a assinatura. Omega e Alpha Core ordenam recursivamente as chaves dos objetos JSON antes de calcular o BLAKE3 do manifesto, com contrato compartilhado. O Alpha Core persiste commits em MongoDB com indice unico e responde de forma idempotente. O callback e assincrono, usa retry exponencial, trata erros permanentes e pode ser reativado por notificacao do cliente. O teste de retry executa HTTP real com resposta 503 seguida de 200; o teste de notificacao comprova que a chamada dispara uma entrega HTTP. O Alpha Core possui teste HTTP da rota real, com middleware de autenticacao, assinatura Ed25519, autorizacao e persistencia MongoDB, incluindo repeticao idempotente e conflito. O cache de introspeccao e separado por token, aplicativo, versao e chave. O servidor inclui CORS com allowlist configuravel para a interface web.
+**Estado:** concluida (20%; 60% funcional acumulado). O Omega expoe upload/consulta/probe de chunks, validacao estrutural de manifesto e confirmacao exata no indice CAS, HTTP 409 para chunks ausentes e verificacao do comprimento original de cada chunk contra o payload cifrado armazenado. O commit e idempotente e persiste em outbox duravel. O cliente WASM usa Ed25519 V1 nas operacoes comuns e Ed25519 V2 nos commits; a V2 inclui o cabecalho `Idempotency-Key` no conteudo assinado, impedindo sua alteracao sem invalidar a assinatura. Omega e Alpha Core ordenam recursivamente as chaves dos objetos JSON antes de calcular o BLAKE3 do manifesto, com contrato compartilhado. O Alpha Core persiste commits em MongoDB com indice unico e responde de forma idempotente. O callback e assincrono, usa retry exponencial, trata erros permanentes e pode ser reativado por notificacao do cliente. O servidor inclui CORS com allowlist configuravel para a interface web.
 
 **Evidencia de CI:**
-- Omega: execucao [51038380805](https://github.com/korczaktech/KZ-Vault/actions/runs/51038380805), Rustfmt, Clippy, 48 testes do omega-core, 20 testes do omega-server, 8 testes do omega-wasm e verificacao WebAssembly aprovados. Inclui teste de assinatura V2 contra adulteracao de `Idempotency-Key`, rejeicao de manifesto com tamanho incorreto, retry HTTP 503→200 e notificacao que dispara entrega HTTP.
-- Alpha Core: execucao [51038298962](https://github.com/korczaktech/Alpha-Core/actions/runs/51038298962), Rustfmt, Clippy, 63 testes aprovados e 6 ignorados; dois testes de integracao MongoDB executados separadamente, incluindo o fluxo HTTP autenticado do callback Omega, alem do build release.
+- Omega: execucao [51038380805](https://github.com/korczaktech/KZ-Vault/actions/runs/51038380805), Rustfmt, Clippy, testes do omega-core, omega-server, omega-wasm e verificacao WebAssembly aprovados.
+- Alpha Core: execucao [51038298962](https://github.com/korczaktech/Alpha-Core/actions/runs/51038298962), Rustfmt, Clippy, testes, integracao MongoDB, callback HTTP autenticado e build release aprovados.
 
 **Ativacao operacional:** antes de usar o servico implantado, ainda e necessario cadastrar a chave publica exclusiva do Omega em `configuracao_sistema`, emitir o JWT de servico pela rota administrativa e configurar a semente privada/token no ambiente de runtime. Isso e provisionamento de ambiente, nao entregavel de codigo pendente da Fase 3.
 
 ## Fase 4 — Seguranca operacional e recuperacao (20%)
 
-- [x] Leases persistentes e isoladas por conta, incluindo auto-lease no upload/deduplicacao, reserva previa antes do blob e TTL configuravel (5%)
-- [x] Garbage Collection coordenado com upload, probe, commit e leases; verificacao Alpha Core em lotes de ate 256 CAS e protecao de outbox (5%)
-- [x] Checkpoint criptografico BLAKE3 do historico de referencias no Alpha Core, com deteccao de adulteracao/perda e bloqueio fail-closed do GC (5%)
-- [x] Reconstrucao historica por timestamp logico, tombstones preservados, reordenacao recuperavel por estagio, integridade de packfiles e failpoints isolados por instancia (5%)
+- [x] Leases persistentes, reserva previa e protecao de upload/deduplicacao (5%)
+- [x] Garbage Collection coordenado com upload, probe, commit, leases e outbox (5%)
+- [x] Checkpoint BLAKE3 estritamente fail-closed e verificacao de referencias no Alpha Core (5%)
+- [x] Reconstrucao por geracao atomica, lock distribuido, recuperacao de crash e integridade (5%)
 
-**Estado:** concluida (20%; 80% funcional acumulado). O upload e a deduplicacao adquirem a coordenacao exclusiva compartilhada com o ciclo critico do GC e persistem uma lease transitória antes de liberar o lock. O TTL e configuravel por `OMEGA_UPLOAD_LEASE_TTL_SECS`, padrao 300 segundos, faixa validada de 30 a 3600 segundos. A rota de reserva manual aceita um CAS valido antes da chegada do blob fisico. Probe e commit tambem participam da coordenacao. Assim, o GC nao consegue inventariar/remover um segmento durante a escrita/deduplicacao nem existe uma janela sem protecao entre upload e commit.
+**Estado:** concluida (20%; 80% funcional acumulado). Os quatro entregaveis foram revalidados depois da auditoria forense e das sete correcoes obrigatorias.
 
-O Alpha Core persiste `rolling_hash` hexadecimal BLAKE3 de 64 caracteres em `omega_referencias_meta` (`_id: "eventos_v1"`). O hash encadeia, em ordem de sequencia, `sequence`, `_id`, `account_id`, `file_id`, `manifest_hash`, `cas_ids`, `updated_at_unix` e `deleted`. A validacao compara contagem, ultima sequencia e hash integral; divergencias de conteudo, sequencia ou eventos bloqueiam a verificacao de orfaos e o GC. Eventos ausentes de commits persistidos sao reconciliados por timestamp logico e ordenacao deterministica; a reordenacao usa sequencias temporarias e marcador persistente de estagio para permitir recuperacao apos interrupcao, preservando tombstones posteriores.
+**Leases e Garbage Collection**
+- Upload e deduplicacao persistem auto-lease antes de liberar a coordenacao critica; a reserva manual pode proteger um CAS antes da chegada do blob.
+- O TTL e configuravel por `OMEGA_UPLOAD_LEASE_TTL_SECS`, padrao 300 segundos e faixa validada de 30 a 3600 segundos.
+- Upload, probe, commit e GC compartilham a coordenacao de exclusao; o GC tambem protege leases e commits/outbox pendentes.
+- Arquivos de lease JSON truncados/corrompidos sao movidos para `*.corrupt`, com alerta estruturado e fsync do diretorio. O GC permanece conservador durante a janela maxima de lease (3600 segundos); quarentenas vencidas sao removidas com novo fsync, evitando bloqueio indefinido sem descartar uma lease potencialmente ativa.
 
-Os failpoints de GC agora pertencem a instancia de `Storage`, sem estado global compartilhado entre testes. Os testes deterministas cobrem GC iniciando durante verificacao enquanto upload aguarda, e deduplicacao que adquire auto-lease antes de o GC prosseguir; ambos verificam o resultado do commit idempotente. O teste E2E sobe o binario real Omega e a aplicacao HTTP real do Alpha Core, usa MongoDB descartavel e chaves Ed25519/JWT em memoria, confirma callback no MongoDB, remove a referencia, aguarda a expiracao da lease, chama a verificacao real de orfaos e comprova a remocao fisica do packfile.
+**Alpha Core: checkpoint, geracao e lock**
+- `eventos_v1` exige `rolling_hash`, `event_count` e `last_sequence`. Campo ausente, tipo invalido ou divergencia do encadeamento BLAKE3 sobre `omega_referencias_eventos` retorna erro e bloqueia GC e operacoes dependentes. O checkpoint nao e reinicializado silenciosamente; se o documento estiver ausente enquanto houver eventos anteriores, a reconstrucao tambem falha fechada.
+- A visao de referencias e materializada com `generation_id`. A nova geracao so e publicada em `active_generation` depois da materializacao completa e de uma segunda validacao do checkpoint. `active_generation_count` e validado em cada consulta do GC; geracao ausente, contagem divergente ou ponteiro inconsistente bloqueiam a verificacao.
+- `verificar_referencias_lote` consulta exclusivamente a geracao ativa publicada. Geracoes antigas permanecem disponiveis para leitores que iniciaram antes da promocao, evitando visao vazia/parcial.
+- `omega_locks` usa `find_one_and_update` atomico e expiracao por timestamp, com serializacao local das escritas. Reconstrucao, ordenacao logica historica e operacoes de escrita passam pelo lock distribuido.
+- A sequencia dos eventos permanece append-only e estavel para o checkpoint. A visao materializada aplica a ordem logica por `updated_at_unix`, com `sequence` como desempate; a reconstrucao nao altera sequencias temporariamente nem invalida o checkpoint em uma janela de crash.
+- `DocumentoEvento`, `DocumentoDelta` e `DocumentoInscricao` nao dependem de `#[allow(dead_code)]`: os campos persistidos relevantes sao lidos e validados nos fluxos reais.
 
-**Evidencia de CI:**
-- Omega: execucao [51076113004](https://github.com/korczaktech/KZ-Vault/actions/runs/51076113004), Rustfmt, Clippy com `-D warnings`, testes do workspace e verificacao WebAssembly aprovados. Inclui os testes de concorrencia upload/GC/commit e deduplicacao/auto-lease/GC.
-- Alpha Core: execucao [51075570355](https://github.com/korczaktech/Alpha-Core/actions/runs/51075570355), Rustfmt, Clippy com `-D warnings`, testes do workspace, tres testes de integracao MongoDB executados explicitamente, E2E Omega→Alpha Core→MongoDB com remocao fisica do packfile, callback HTTP autenticado e build release aprovados.
+**Omega: failpoints, recuperacao e observabilidade**
+- O estado de falha de remocao fisica e isolado por instancia de `SegmentManager`/`Storage`; nao existe mais `static REMOVE_FAIL_AFTER` compartilhado entre testes.
+- Testes deterministas cobrem as quatro janelas de crash: tombstone antes do redb; redb antes do Bloom; Bloom antes da remocao dos packs; remocao fisica antes da limpeza dos tombstones. Cada caso reabre `Storage` e executa `verify_integrity()`.
+- O servidor usa subscriber `tracing` real; os placeholders e `eprintln!` foram removidos. Falhas de rede/5xx da introspeccao usam `IntrospectionError::Unavailable`, e `introspection_url` e consumida pelo cliente.
+- Testes de concorrencia cobrem upload/GC/commit e deduplicacao/auto-lease/GC. O E2E sobe Omega HTTP real, Alpha Core HTTP real e MongoDB descartavel, valida callback, persistencia, expiracao de lease, endpoint de verificacao de orfaos e remocao fisica do packfile.
+
+**Evidencia final de CI (2026-12-22):**
+- Omega / KZ-Vault: [execucao 51085855878](https://github.com/korczaktech/KZ-Vault/actions/runs/51085855878), commit `62ad7bbf591766a5a8554091ccf8d3e17864406d60af917ebe52f99307d57f09`; Rustfmt, Clippy, testes do workspace, verificacao WebAssembly e testes de crash/lease aprovados.
+- Alpha Core: [execucao 51091089482](https://github.com/korczaktech/Alpha-Core/actions/runs/51091089482), commit `c2957bd068a30ff1616bffa438d2faa4ef62acd007af7556fcd6275868bfdab7`; Rustfmt, Clippy, testes gerais, todos os testes `--ignored` com MongoDB, reconstrucao concorrente, lock distribuido, checkpoint degradado, E2E real, callback HTTP e build release aprovados.
 
 ## Fase 5 — Performance, redundancia e producao (20%)
 
@@ -81,6 +97,8 @@ Os failpoints de GC agora pertencem a instancia de `Storage`, sem estado global 
 - [ ] Erasure Coding Reed-Solomon (5%)
 - [ ] Processamento assincrono e redundancia multi-no (5%)
 - [ ] Integracao final, testes de carga e preparacao para producao (5%)
+
+**Estado:** nao iniciada. Nenhuma funcionalidade da Fase 5 foi antecipada nesta entrega.
 
 ## Regra de conclusao
 
