@@ -594,6 +594,8 @@ async fn authenticate(request: Request<Body>, next: Next) -> Response {
             "Assinatura digital da requisicao recusada",
         );
     }
+    assert_send(&verifying_key);
+    assert_send(&signature);
 
     let nonce_key = format!("{application}:{key_id}:{nonce}");
     let mut nonces = match state.nonces.lock() {
