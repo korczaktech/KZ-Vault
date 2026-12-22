@@ -1413,6 +1413,226 @@ async fn notify_commit(
         .into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct LeaseRequest {
+    cas_ids: Vec<String>,
+    ttl_seconds: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct LeaseResponse {
+    lease_id: String,
+    expires_at_unix: u64,
+    cas_count: usize,
+}
+
+async fn acquire_lease(
+    State(state): State<AppState>,
+    Extension(identity): Extension<AuthenticatedAccount>,
+    Json(request): Json<LeaseRequest>,
+) -> Response {
+    let _gc_guard = state.gc_lock.lock().await;
+    match state.leases.acquire(
+        &identity.account,
+        request.cas_ids,
+        request.ttl_seconds.unwrap_or(300),
+    ) {
+        Ok(lease) => (
+            StatusCode::CREATED,
+            Json(LeaseResponse {
+                lease_id: lease.lease_id,
+                expires_at_unix: lease.expires_at_unix,
+                cas_count: lease.cas_ids.len(),
+            }),
+        ).into_response(),
+        Err(error) => error_response(StatusCode::BAD_REQUEST, "lease_invalido", error),
+    }
+}
+
+async fn release_lease(
+    State(state): State<AppState>,
+    Extension(identity): Extension<AuthenticatedAccount>,
+    RoutePath(lease_id): RoutePath<String>,
+) -> Response {
+    let _gc_guard = state.gc_lock.lock().await;
+    match state.leases.release(&identity.account, &lease_id) {
+        Ok(true) => Json(serde_json::json!({"released":true})).into_response(),
+        Ok(false) => error_response(StatusCode::NOT_FOUND, "lease_nao_encontrado", "Lease nao encontrado"),
+        Err(error) if error == "lease pertence a outra conta" => {
+            error_response(StatusCode::FORBIDDEN, "lease_de_outra_conta", error)
+        }
+        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "lease_indisponivel", error),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GarbageCollectionRequest {
+    minimum_age_seconds: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct GarbageCollectionResponse {
+    segments_examined: usize,
+    segments_removed: usize,
+    blocks_removed: usize,
+    minimum_age_seconds: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct AlphaGcVerificationResponse {
+    account_id: String,
+    referenced_cas_ids: Vec<String>,
+}
+
+async fn verify_orphans_in_alpha(
+    state: &AppState,
+    account_id: &str,
+    cas_ids: &[String],
+) -> Result<HashSet<String>, String> {
+    let payload = serde_json::json!({"account_id":account_id,"cas_ids":cas_ids});
+    let body = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
+    let url = reqwest::Url::parse(&state.config.gc_verify_url).map_err(|error| error.to_string())?;
+    let path = match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_owned(),
+    };
+    let date = unix_now().to_string();
+    let nonce = Uuid::new_v4().simple().to_string();
+    let body_hash = hex::encode(Sha256::digest(&body));
+    let token_hash = hex::encode(Sha256::digest(state.config.callback_token.as_bytes()));
+    let canonical = format!(
+        "ALPHA-CORE-REQUEST-V1\nPOST\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        path,
+        state.config.callback_application,
+        state.config.callback_version,
+        state.config.callback_key_id,
+        date,
+        nonce,
+        token_hash,
+        body_hash
+    );
+    let signing_key = SigningKey::from_bytes(&state.config.callback_signing_key);
+    let signature = BASE64.encode(signing_key.sign(canonical.as_bytes()).to_bytes());
+    let response = state.http.post(&state.config.gc_verify_url)
+        .header(AUTHORIZATION, format!("Bearer {}", state.config.callback_token))
+        .header("x-aplicativo", &state.config.callback_application)
+        .header("x-versao-aplicativo", &state.config.callback_version)
+        .header("x-chave-id", &state.config.callback_key_id)
+        .header("x-data-assinatura", date)
+        .header("x-nonce", nonce)
+        .header("x-versao-assinatura", "1")
+        .header("x-assinatura", signature)
+        .json(&payload)
+        .send().await.map_err(|error| format!("Alpha Core indisponivel: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("Alpha Core recusou verificacao de GC: HTTP {}", response.status()));
+    }
+    let resposta: AlphaGcVerificationResponse = response.json().await
+        .map_err(|error| format!("Resposta de GC do Alpha Core invalida: {error}"))?;
+    if resposta.account_id != account_id
+        || resposta.referenced_cas_ids.iter().any(|cas| !cas_ids.iter().any(|requested| requested == cas))
+    {
+        return Err("Alpha Core retornou referencias fora do lote solicitado".to_owned());
+    }
+    Ok(resposta.referenced_cas_ids.into_iter().collect())
+}
+
+async fn run_garbage_collection(
+    State(state): State<AppState>,
+    Extension(identity): Extension<AuthenticatedAccount>,
+    Json(request): Json<GarbageCollectionRequest>,
+) -> Response {
+    if !identity.permissions.iter().any(|permission| {
+        permission == "omega:gc:run" || permission == "admin:*"
+    }) {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "permissao_insuficiente",
+            "A identidade nao pode iniciar a coleta de lixo",
+        );
+    }
+    let minimum_age_seconds = request.minimum_age_seconds.unwrap_or(24 * 60 * 60);
+    if !(60 * 60..=30 * 24 * 60 * 60).contains(&minimum_age_seconds) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "idade_gc_invalida",
+            "A idade minima do GC deve estar entre 1 hora e 30 dias",
+        );
+    }
+    let _gc_guard = state.gc_lock.lock().await;
+    let inventory = match state.storage.garbage_collection_inventory(minimum_age_seconds) {
+        Ok(inventory) => inventory,
+        Err(error) => return storage_error(error),
+    };
+    let leases = match state.leases.active_pairs() {
+        Ok(leases) => leases,
+        Err(error) => return error_response(StatusCode::SERVICE_UNAVAILABLE, "leases_indisponiveis", error),
+    };
+
+    let mut por_conta: HashMap<String, HashSet<String>> = HashMap::new();
+    for block in &inventory {
+        if let Some(cas) = &block.cas_id {
+            let key = (block.account_id.clone(), cas.clone());
+            if !leases.contains(&key) {
+                por_conta.entry(block.account_id.clone()).or_default().insert(cas.clone());
+            }
+        }
+    }
+
+    let mut orfaos_verificados = HashSet::new();
+    for (account, cas_set) in por_conta {
+        let cas_ids = cas_set.into_iter().collect::<Vec<_>>();
+        for batch in cas_ids.chunks(256) {
+            let referenced = match verify_orphans_in_alpha(&state, &account, batch).await {
+                Ok(referenced) => referenced,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "alpha_core_gc_indisponivel",
+                        format!("GC cancelado sem excluir dados: {error}"),
+                    );
+                }
+            };
+            for cas in batch {
+                if !referenced.contains(cas) && !leases.contains(&(account.clone(), cas.clone())) {
+                    orfaos_verificados.insert((account.clone(), cas.clone()));
+                }
+            }
+        }
+    }
+
+    let mut por_segmento: HashMap<u64, Vec<&omega_core::GarbageCollectionBlock>> = HashMap::new();
+    for block in &inventory {
+        por_segmento.entry(block.segment_id).or_default().push(block);
+    }
+    let mut segmentos_seguros = HashSet::new();
+    for (segment_id, blocks) in por_segmento {
+        let todos_orfaos = blocks.iter().all(|block| {
+            block.cas_id.as_ref().is_some_and(|cas| {
+                !leases.contains(&(block.account_id.clone(), cas.clone()))
+                    && orfaos_verificados.contains(&(block.account_id.clone(), cas.clone()))
+            })
+        });
+        if todos_orfaos {
+            segmentos_seguros.insert(segment_id);
+        }
+    }
+    let segments_examined = inventory.iter().map(|block| block.segment_id).collect::<HashSet<_>>().len();
+    let blocks_removed = match state.storage.collect_unreferenced_segments(&segmentos_seguros, &orfaos_verificados) {
+        Ok(removed) => removed,
+        Err(error) => return storage_error(error),
+    };
+    (
+        StatusCode::OK,
+        Json(GarbageCollectionResponse {
+            segments_examined,
+            segments_removed: segmentos_seguros.len(),
+            blocks_removed,
+            minimum_age_seconds,
+        }),
+    ).into_response()
+}
+
 fn validar_comprimento_chunk(
     comprimento_declarado: u64,
     tamanho_cifrado: usize,
@@ -1639,6 +1859,9 @@ fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/manifests/commit", post(commit_manifest))
         .route("/api/v1/commits/{key}/notify", post(notify_commit))
+        .route("/api/v1/leases", post(acquire_lease))
+        .route("/api/v1/leases/{lease_id}/release", post(release_lease))
+        .route("/api/v1/gc/run", post(run_garbage_collection))
         .route_layer(middleware::from_fn(authenticate))
         .layer(Extension(state.clone()))
         .with_state(state.clone());
@@ -1696,6 +1919,7 @@ mod tests {
             jwt_audience: "alpha-core".to_owned(),
             introspection_url: String::new(),
             callback_url,
+            gc_verify_url: String::new(),
             callback_token: "token-omega-test".to_owned(),
             callback_application: "vault".to_owned(),
             callback_version: "1.0.0".to_owned(),
