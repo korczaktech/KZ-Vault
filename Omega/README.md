@@ -7,7 +7,7 @@ O Omega e implementado em Rust. Esta pasta contem o motor, o servidor, a frontei
 ## Estado
 
 - Fase 0: fundacao estrutural concluida e validada.
-- Fase 1: motor de armazenamento implementado; Packfiles append-only, rotacao de segmentos, indice redb e validacao de integridade.
+- Fase 1: 100% concluida (20% do motor funcional); Packfiles append-only, rotacao de segmentos, indice redb, persistencia, leitura e validacao de integridade.
 - Fases 2 a 5: ainda nao implementadas.
 
 ## Estrutura

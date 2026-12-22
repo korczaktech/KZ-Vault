@@ -28,7 +28,7 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 - [x] Indice persistente redb (5%)
 - [x] Persistencia, leitura e integridade basica (5%)
 
-**Estado:** implementacao realizada. A conclusao formal depende da aprovacao de todos os jobs do CI no commit que contem esta implementacao.
+**Estado:** concluida (20%). Os quatro entregaveis foram implementados, testados e aprovados no GitHub Actions.
 
 ## Fase 2 — Criptografia e deduplicacao (20%)
 
