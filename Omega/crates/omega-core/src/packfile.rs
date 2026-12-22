@@ -124,6 +124,49 @@ impl SegmentManager {
         Ok(removed)
     }
 
+    pub(crate) fn recover_unindexed_tails(
+        &self,
+        ranges: &std::collections::HashMap<u64, Vec<(u64, u64)>>,
+    ) -> io::Result<usize> {
+        let mut recovered = 0;
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let Some(id) = segment_id(&entry.path()) else {
+                continue;
+            };
+            let Some(records) = ranges.get(&id) else {
+                continue;
+            };
+            let mut records = records.clone();
+            records.sort_unstable_by_key(|(offset, _)| *offset);
+            let mut expected_end = 0_u64;
+            for (offset, length) in records {
+                if offset != expected_end {
+                    return Err(io::Error::other("lacuna ou sobreposicao no indice do packfile"));
+                }
+                expected_end = expected_end.checked_add(length)
+                    .ok_or_else(|| io::Error::other("limites do packfile excedidos"))?;
+            }
+            let file = OpenOptions::new().write(true).open(entry.path())?;
+            let actual_length = file.metadata()?.len();
+            if actual_length < expected_end {
+                return Err(io::Error::other("packfile truncado abaixo do ultimo registro indexado"));
+            }
+            if actual_length > expected_end {
+                file.set_len(expected_end)?;
+                file.sync_all()?;
+                recovered += 1;
+            }
+        }
+        if recovered > 0 {
+            File::open(&self.directory)?.sync_all()?;
+        }
+        Ok(recovered)
+    }
+
     pub(crate) fn count(&self) -> io::Result<usize> {
         let mut count = 0;
         for entry in fs::read_dir(&self.directory)? {
