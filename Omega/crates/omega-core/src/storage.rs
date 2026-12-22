@@ -115,6 +115,7 @@ pub struct Storage {
     bloom_path: PathBuf,
     write_lock: Mutex<()>,
     gc_gate: RwLock<()>,
+    recovered_orphan_segments: usize,
 }
 
 impl Storage {
@@ -150,7 +151,7 @@ impl Storage {
             bloom.persist(&bloom_path)?;
         }
         let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
-        segments.remove_unreferenced(&index.segment_ids()?)?;
+        let recovered_orphan_segments = segments.remove_unreferenced(&index.segment_ids()?)?;
 
         let storage = Self {
             root,
@@ -161,6 +162,7 @@ impl Storage {
             bloom_path,
             write_lock: Mutex::new(()),
             gc_gate: RwLock::new(()),
+            recovered_orphan_segments,
         };
         storage.verify_integrity()?;
         Ok(storage)
@@ -468,7 +470,7 @@ impl Storage {
         Ok(IntegrityReport {
             blocks_checked,
             cas_entries_checked: cas_entries.len(),
-            orphan_segments_removed: 0,
+            orphan_segments_removed: self.recovered_orphan_segments,
         })
     }
 
@@ -516,6 +518,7 @@ impl Storage {
     pub fn collect_unreferenced_segments(
         &self,
         segment_ids: &HashSet<u64>,
+        verified_orphans: &HashSet<(String, String)>,
     ) -> Result<usize, StorageError> {
         if segment_ids.is_empty() {
             return Ok(0);
@@ -530,9 +533,31 @@ impl Storage {
         if active.is_some_and(|id| segment_ids.contains(&id)) {
             return Err(StorageError::Corrupt("GC tentou remover segmento ativo".to_owned()));
         }
-        let indexed = self.index.segment_ids()?;
-        if !segment_ids.is_subset(&indexed) {
-            return Err(StorageError::Corrupt("GC recebeu segmento sem inventario indexado".to_owned()));
+        let entries = self.index.block_entries()?;
+        let cas_by_block = self.index.cas_entries()?.into_iter()
+            .map(|(key, block_id)| {
+                let (account, cas_id) = decode_cas_key(&key)?;
+                Ok((block_id, (account.as_str().to_owned(), hex::encode(cas_id))))
+            })
+            .collect::<Result<HashMap<_, _>, StorageError>>()?;
+        let mut found_segments = HashSet::new();
+        for (key, entry) in &entries {
+            if !segment_ids.contains(&entry.segment_id) {
+                continue;
+            }
+            found_segments.insert(entry.segment_id);
+            let (account, block_id) = decode_block_key(key)?;
+            let Some((cas_account, cas_id)) = cas_by_block.get(block_id.as_bytes()) else {
+                return Err(StorageError::Corrupt("GC recusou bloco sem identificador CAS".to_owned()));
+            };
+            if cas_account != account.as_str()
+                || !verified_orphans.contains(&(account.as_str().to_owned(), cas_id.clone()))
+            {
+                return Err(StorageError::Corrupt("GC recusou segmento sem confirmacao de orfandade".to_owned()));
+            }
+        }
+        if found_segments != *segment_ids {
+            return Err(StorageError::Corrupt("GC recebeu segmento sem inventario completo".to_owned()));
         }
         let removed = self.index.remove_segments(segment_ids)?;
         let remaining_cas = self.index.cas_keys()?;
