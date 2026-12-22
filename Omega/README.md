@@ -24,7 +24,7 @@ O Omega e implementado em Rust. Esta pasta contem o motor, o servidor HTTP, a fr
 
 O Omega valida localmente a assinatura Ed25519 do cliente e consulta o endpoint de introspeccao do Alpha Core para validar JWT, permissao, versao, chave e revogacao. O segredo HS256 permanece somente no Alpha Core. A resposta de introspeccao e armazenada em cache por ate 30 segundos.
 
-O callback de commit usa uma identidade de servico exclusiva, outbox persistente e chave de idempotencia estavel. Falhas temporarias usam backoff exponencial; erros HTTP 4xx permanentes bloqueiam a entrega ate uma notificacao explicita reativar a tentativa.
+O callback de commit usa uma identidade de servico exclusiva, outbox persistente e chave de idempotencia estavel. O manifesto e serializado com chaves JSON ordenadas recursivamente antes do BLAKE3, com vetor de contrato compartilhado entre os repositorios. Falhas temporarias usam backoff exponencial; erros HTTP 4xx permanentes bloqueiam a entrega ate uma notificacao explicita reativar a tentativa. O cache de introspeccao separa token, aplicativo, versao e identificador de chave.
 
 O cliente WASM expoe `assinar_requisicao`, que produz os cabecalhos HTTP assinados para `fetch`. A semente Ed25519 do cliente nao e enviada ao servidor.
 
@@ -53,7 +53,7 @@ cargo check -p omega-wasm --target wasm32-unknown-unknown
 ```
 
 Ultima validacao da Fase 3:
-- Omega CI: 67 testes aprovados, Clippy e verificacao WASM aprovados. [GitHub Actions](https://github.com/korczaktech/KZ-Vault/actions/runs/51028500519)
-- Alpha Core CI: 62 testes aprovados, 4 ignorados, Clippy e build release aprovados. [GitHub Actions](https://github.com/korczaktech/Alpha-Core/actions/runs/51025288256)
+- Omega CI: 71 testes aprovados (48 core, 16 servidor, 7 WASM), Rustfmt, Clippy e verificacao WASM aprovados. Inclui teste HTTP real do callback assinado e preflight CORS. [GitHub Actions](https://github.com/korczaktech/KZ-Vault/actions/runs/51031843949)
+- Alpha Core CI: 63 testes aprovados, 5 ignorados, Rustfmt, Clippy e build release aprovados; teste de integracao MongoDB executado separadamente e aprovado. [GitHub Actions](https://github.com/korczaktech/Alpha-Core/actions/runs/51032662273)
 
 Detalhes do protocolo, endpoints, cabecalhos e provisionamento estao em `docs/PROTOCOLO-HTTP.md` e `docs/CONTRATOS-ALPHA-CORE.md`.
