@@ -244,14 +244,6 @@ impl CommitStore {
         Ok((commit, true))
     }
 
-    fn get(&self, account: &str, key: &str) -> Result<Option<StoredCommit>, StoreError> {
-        let path = self.path_for(account, key);
-        if !path.exists() {
-            return Ok(None);
-        }
-        read_json(&path).map(Some)
-    }
-
     fn pending(&self) -> Result<Vec<StoredCommit>, StoreError> {
         let mut pending = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|error| StoreError::Io(error.to_string()))? {
