@@ -147,11 +147,7 @@ pub fn decrypt_chunk(
     Ok(plaintext)
 }
 
-fn keyed_digest(
-    master_key: &AccountMasterKey,
-    domain: &[u8],
-    input: &[u8],
-) -> [u8; 32] {
+fn keyed_digest(master_key: &AccountMasterKey, domain: &[u8], input: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_keyed(master_key.as_bytes());
     hasher.update(domain);
     hasher.update(input);

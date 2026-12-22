@@ -218,8 +218,8 @@ impl Storage {
         content: &[u8],
         chunking: ChunkingConfig,
     ) -> Result<Vec<ChunkReference>, StorageError> {
-        let chunks = split_content(content, chunking)
-            .map_err(StorageError::InvalidConfiguration)?;
+        let chunks =
+            split_content(content, chunking).map_err(StorageError::InvalidConfiguration)?;
         let mut references = Vec::with_capacity(chunks.len());
         for chunk in chunks {
             let length = chunk.bytes.len();
@@ -540,7 +540,9 @@ mod tests {
         let reopened = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento reaberto");
         assert_eq!(
-            reopened.get(&account(), block_id).expect("bloco recuperado"),
+            reopened
+                .get(&account(), block_id)
+                .expect("bloco recuperado"),
             b"dado persistente"
         );
     }
@@ -554,9 +556,13 @@ mod tests {
         };
         let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
 
-        storage.put(&account(), &[1_u8; 40]).expect("primeiro bloco");
+        storage
+            .put(&account(), &[1_u8; 40])
+            .expect("primeiro bloco");
         storage.put(&account(), &[2_u8; 40]).expect("segundo bloco");
-        storage.put(&account(), &[3_u8; 40]).expect("terceiro bloco");
+        storage
+            .put(&account(), &[3_u8; 40])
+            .expect("terceiro bloco");
 
         assert_eq!(storage.segment_count().expect("segmentos listados"), 3);
     }
@@ -566,7 +572,9 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
-        let block_id = storage.put(&account(), b"segredo").expect("bloco persistido");
+        let block_id = storage
+            .put(&account(), b"segredo")
+            .expect("bloco persistido");
         let outra_conta = AccountId::new("outra-conta").expect("conta valida");
 
         assert!(matches!(
@@ -631,12 +639,20 @@ mod tests {
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
 
-        let first = storage.put(&account(), b"mesmo conteudo").expect("primeiro");
+        let first = storage
+            .put(&account(), b"mesmo conteudo")
+            .expect("primeiro");
         let second = storage.put(&account(), b"mesmo conteudo").expect("segundo");
 
         assert_ne!(first, second);
-        assert_eq!(storage.get(&account(), first).expect("primeiro lido"), b"mesmo conteudo");
-        assert_eq!(storage.get(&account(), second).expect("segundo lido"), b"mesmo conteudo");
+        assert_eq!(
+            storage.get(&account(), first).expect("primeiro lido"),
+            b"mesmo conteudo"
+        );
+        assert_eq!(
+            storage.get(&account(), second).expect("segundo lido"),
+            b"mesmo conteudo"
+        );
     }
 
     #[test]
@@ -714,14 +730,15 @@ mod tests {
                 .expect("chunk persistido");
             storage.flush().expect("Bloom persistido");
         }
-        fs::write(directory.path().join("bloom.bin"), b"corrompido")
-            .expect("Bloom corrompido");
+        fs::write(directory.path().join("bloom.bin"), b"corrompido").expect("Bloom corrompido");
 
-        let reopened = Storage::open(directory.path(), StorageConfig::default())
-            .expect("Bloom reconstruido");
-        assert!(reopened
-            .contains_chunk(&account(), &master, b"indice autoritativo")
-            .expect("consulta CAS"));
+        let reopened =
+            Storage::open(directory.path(), StorageConfig::default()).expect("Bloom reconstruido");
+        assert!(
+            reopened
+                .contains_chunk(&account(), &master, b"indice autoritativo")
+                .expect("consulta CAS")
+        );
     }
 
     #[test]
@@ -731,9 +748,11 @@ mod tests {
             .expect("armazenamento aberto");
         let master = master_key();
 
-        assert!(!storage
-            .contains_chunk(&account(), &master, b"nao armazenado")
-            .expect("consulta exata"));
+        assert!(
+            !storage
+                .contains_chunk(&account(), &master, b"nao armazenado")
+                .expect("consulta exata")
+        );
     }
 
     #[test]
@@ -767,7 +786,11 @@ mod tests {
 
         let reused = second
             .iter()
-            .filter(|chunk| first.iter().any(|previous| previous.block_id == chunk.block_id))
+            .filter(|chunk| {
+                first
+                    .iter()
+                    .any(|previous| previous.block_id == chunk.block_id)
+            })
             .count();
         assert!(reused > 0);
     }

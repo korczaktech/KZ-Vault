@@ -17,8 +17,7 @@ pub(crate) struct BloomFilter {
 impl BloomFilter {
     pub(crate) fn from_keys(keys: &[Vec<u8>]) -> Self {
         let expected = keys.len().max(100) as u64;
-        let bit_count = ((-(expected as f64) * 0.01_f64.ln())
-            / (2.0_f64.ln().powi(2)))
+        let bit_count = ((-(expected as f64) * 0.01_f64.ln()) / (2.0_f64.ln().powi(2)))
             .ceil()
             .max(1024.0) as u64;
         let hash_count = (((bit_count as f64 / expected as f64) * 2.0_f64.ln())
@@ -44,9 +43,9 @@ impl BloomFilter {
     }
 
     pub(crate) fn contains(&self, value: &[u8]) -> bool {
-        self.positions(value).into_iter().all(|position| {
-            self.bits[(position / 8) as usize] & (1_u8 << (position % 8)) != 0
-        })
+        self.positions(value)
+            .into_iter()
+            .all(|position| self.bits[(position / 8) as usize] & (1_u8 << (position % 8)) != 0)
     }
 
     pub(crate) fn load(path: &Path, expected_count: u64) -> io::Result<Option<Self>> {
@@ -123,9 +122,7 @@ impl BloomFilter {
         let first = u64::from_le_bytes(bytes[0..8].try_into().expect("fatia valida"));
         let second = u64::from_le_bytes(bytes[8..16].try_into().expect("fatia valida")) | 1;
         (0..self.hash_count)
-            .map(|index| {
-                first.wrapping_add(u64::from(index).wrapping_mul(second)) % self.bit_count
-            })
+            .map(|index| first.wrapping_add(u64::from(index).wrapping_mul(second)) % self.bit_count)
             .collect()
     }
 }

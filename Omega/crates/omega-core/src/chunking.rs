@@ -28,10 +28,7 @@ pub struct Chunk {
 /// # Errors
 ///
 /// Retorna erro se os limites nao forem validos ou excederem o tamanho do arquivo.
-pub fn split_content(
-    content: &[u8],
-    config: ChunkingConfig,
-) -> Result<Vec<Chunk>, &'static str> {
+pub fn split_content(content: &[u8], config: ChunkingConfig) -> Result<Vec<Chunk>, &'static str> {
     if config.min_size == 0
         || config.min_size > config.average_size
         || config.average_size > config.max_size
@@ -100,14 +97,20 @@ mod tests {
             first.iter().map(|chunk| chunk.bytes.len()).sum::<usize>(),
             content.len()
         );
-        assert!(first.iter().all(|chunk| chunk.bytes.len() <= config.max_size));
+        assert!(
+            first
+                .iter()
+                .all(|chunk| chunk.bytes.len() <= config.max_size)
+        );
     }
 
     #[test]
     fn arquivo_vazio_nao_produz_chunks() {
-        assert!(split_content(&[], ChunkingConfig::default())
-            .expect("arquivo vazio")
-            .is_empty());
+        assert!(
+            split_content(&[], ChunkingConfig::default())
+                .expect("arquivo vazio")
+                .is_empty()
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use redb::{Database, ReadableTable, TableDefinition};
 
-use crate::storage::StorageError;
 use crate::BlockId;
+use crate::storage::StorageError;
 
 const BLOCKS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("omega_blocks");
 const CAS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("omega_cas");
@@ -104,9 +104,7 @@ impl PersistentIndex {
                 .map_err(|error| StorageError::Index(error.to_string()))?
                 .is_some()
             {
-                return Err(StorageError::Index(
-                    "conteudo CAS ja registrado".to_owned(),
-                ));
+                return Err(StorageError::Index("conteudo CAS ja registrado".to_owned()));
             }
 
             blocks

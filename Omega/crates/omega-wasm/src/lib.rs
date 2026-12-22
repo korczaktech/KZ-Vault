@@ -23,8 +23,7 @@ pub fn cifrar_chunk(chave_mestra: &[u8], conteudo: &[u8]) -> Result<Vec<u8>, JsV
 pub fn decifrar_chunk(chave_mestra: &[u8], conteudo_cifrado: &[u8]) -> Result<Vec<u8>, JsValue> {
     let key = AccountMasterKey::from_slice(chave_mestra)
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
-    decrypt_chunk(&key, conteudo_cifrado)
-        .map_err(|error| JsValue::from_str(&error.to_string()))
+    decrypt_chunk(&key, conteudo_cifrado).map_err(|error| JsValue::from_str(&error.to_string()))
 }
 
 /// Retorna pares offset/tamanho para o cliente fatiar o arquivo original.
