@@ -2,7 +2,7 @@
 
 ## Endpoints
 
-Todas as rotas abaixo, exceto `GET /health`, exigem JWT HS256 emitido pelo Alpha Core e assinatura Ed25519 no formato `ALPHA-CORE-REQUEST-V1`. O Omega valida a assinatura localmente e consulta `POST /api/v1/gateway/introspect` no Alpha Core para validar o JWT, permissoes, versao, chave e revogacao. O resultado e armazenado em cache por no maximo 30 segundos; uma indisponibilidade do Alpha Core interrompe a autenticacao com HTTP 503.
+Todas as rotas abaixo, exceto `GET /health`, exigem JWT HS256 emitido pelo Alpha Core e assinatura Ed25519. As operacoes comuns usam `ALPHA-CORE-REQUEST-V1`; commits com `Idempotency-Key` usam `ALPHA-CORE-REQUEST-V2`, que inclui essa chave na canonizacao assinada. O Omega valida a assinatura localmente e consulta `POST /api/v1/gateway/introspect` no Alpha Core para validar o JWT, permissoes, versao, chave e revogacao. O resultado e armazenado em cache por no maximo 30 segundos; uma indisponibilidade do Alpha Core interrompe a autenticacao com HTTP 503.
 
 | Metodo | Rota | Funcao |
 |---|---|---|
@@ -15,7 +15,7 @@ Todas as rotas abaixo, exceto `GET /health`, exigem JWT HS256 emitido pelo Alpha
 
 ## Autenticacao
 
-O cliente WASM expoe `assinar_requisicao`. Recebe metodo HTTP, caminho completo com query, aplicativo, versao, identificador da chave, JWT, corpo em bytes e semente privada Ed25519 de 32 bytes. Retorna os cabecalhos de autenticacao prontos para a chamada `fetch`. O nonce e gerado com fonte criptografica do navegador; a semente permanece no cliente e a chave de assinatura e zerada ao descartar o objeto.
+O cliente WASM expoe `assinar_requisicao` para operacoes comuns e `assinar_requisicao_com_idempotencia` para commits. A segunda funcao recebe tambem a chave idempotente e devolve `Idempotency-Key` e `x-versao-assinatura: 2`; a chave e parte do conteudo Ed25519 assinado. Ambas recebem metodo HTTP, caminho completo com query, aplicativo, versao, identificador da chave, JWT, corpo em bytes e semente privada Ed25519 de 32 bytes. O nonce e gerado com fonte criptografica do navegador; a semente permanece no cliente e a chave de assinatura e zerada ao descartar o objeto.
 
 O cliente envia os cabecalhos:
 
@@ -25,7 +25,8 @@ O cliente envia os cabecalhos:
 - `x-chave-id`
 - `x-data-assinatura` (Unix em segundos)
 - `x-nonce` (16 a 128 caracteres)
-- `x-versao-assinatura: 1`
+- `x-versao-assinatura: 1` nas operacoes comuns; `2` nos commits
+- `Idempotency-Key` (obrigatoria no commit e incluida na assinatura V2)
 - `x-assinatura` (Ed25519 em Base64)
 
 A canonizacao e identica a do Alpha Core: metodo, path e query, aplicativo, versao, identificador da chave, data, nonce, SHA-256 do token e SHA-256 do corpo, separados por LF e precedidos por `ALPHA-CORE-REQUEST-V1`. O Omega verifica a assinatura com a chave publica cadastrada para o aplicativo. O Alpha Core verifica emissor, audiencia, expiracao, versao permitida, chave cadastrada e revogacao do JWT. Nonces repetidos sao recusados durante a vida do processo.
@@ -70,7 +71,7 @@ Aceita de 1 a 512 identificadores CAS. O Bloom Filter e usado como filtro inicia
 
 Os chunks precisam estar ordenados, contiguos, sem lacunas ou sobreposicoes, com comprimento positivo e soma igual a `size`. O manifesto aceita no maximo 65.536 chunks. O arquivo vazio usa tamanho zero e lista vazia.
 
-Antes de gravar o commit, Omega consulta o indice CAS autoritativo para cada chunk. Se algum estiver ausente, responde HTTP 409:
+Antes de gravar o commit, Omega recupera o payload cifrado de cada CAS no indice autoritativo e compara o comprimento original armazenado (tamanho cifrado menos 49 bytes de cabecalho/tag) com o comprimento declarado no manifesto. Se algum estiver ausente, responde HTTP 409:
 
 ```json
 {
