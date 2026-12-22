@@ -413,8 +413,8 @@ async fn authenticate(
             );
         }
     };
-    let Some(token) =
-        header_value(&parts.headers, "authorization").and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
+    let Some(token) = header_value(&parts.headers, "authorization")
+        .and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
     else {
         return error_response(
             StatusCode::UNAUTHORIZED,
@@ -464,7 +464,8 @@ async fn authenticate(
             "x-assinatura obrigatoria",
         );
     };
-    let signature_version = header_value(&parts.headers, "x-versao-assinatura").unwrap_or_else(|| "0".to_owned());
+    let signature_version =
+        header_value(&parts.headers, "x-versao-assinatura").unwrap_or_else(|| "0".to_owned());
     let date = match date_text.parse::<i64>() {
         Ok(value) => value,
         Err(_) => {
