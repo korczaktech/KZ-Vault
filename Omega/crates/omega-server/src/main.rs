@@ -562,6 +562,19 @@ fn validar_requisicao(
     };
     let signature_version =
         header_value(&parts.headers, "x-versao-assinatura").unwrap_or_else(|| "0".to_owned());
+    let idempotency_key = header_value(&parts.headers, "idempotency-key");
+    if let Some(key) = &idempotency_key {
+        if key.len() < 16
+            || key.len() > 128
+            || !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        {
+            return Err(error_response(
+                StatusCode::BAD_REQUEST,
+                "idempotency_key_invalida",
+                "Idempotency-Key deve ter 16 a 128 caracteres ASCII seguros",
+            ));
+        }
+    }
     let date = date_text.parse::<i64>().map_err(|_| {
         error_response(
             StatusCode::BAD_REQUEST,
@@ -590,11 +603,12 @@ fn validar_requisicao(
             "Nonce deve conter 16 a 128 caracteres ASCII",
         ));
     }
-    if signature_version != "1" {
+    let expected_signature_version = if idempotency_key.is_some() { "2" } else { "1" };
+    if signature_version != expected_signature_version {
         return Err(error_response(
             StatusCode::UPGRADE_REQUIRED,
             "versao_assinatura_incompativel",
-            "Somente assinatura Alpha Core versao 1 e aceita",
+            "A versao da assinatura nao corresponde aos cabecalhos da requisicao",
         ));
     }
     let Some(encoded_key) = state
@@ -651,18 +665,34 @@ fn validar_requisicao(
         .to_owned();
     let body_hash = hex::encode(Sha256::digest(&body));
     let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
-    let canonical = format!(
-        "ALPHA-CORE-REQUEST-V1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-        parts.method.as_str(),
-        path,
-        application,
-        version,
-        key_id,
-        date_text,
-        nonce,
-        token_hash,
-        body_hash
-    );
+    let canonical = if let Some(idempotency_key) = &idempotency_key {
+        format!(
+            "ALPHA-CORE-REQUEST-V2\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            parts.method.as_str(),
+            path,
+            application,
+            version,
+            key_id,
+            date_text,
+            nonce,
+            idempotency_key,
+            token_hash,
+            body_hash
+        )
+    } else {
+        format!(
+            "ALPHA-CORE-REQUEST-V1\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            parts.method.as_str(),
+            path,
+            application,
+            version,
+            key_id,
+            date_text,
+            nonce,
+            token_hash,
+            body_hash
+        )
+    };
     if verifying_key
         .verify_strict(canonical.as_bytes(), &signature)
         .is_err()
@@ -1135,9 +1165,27 @@ async fn commit_manifest(
         let decoded = hex::decode(&chunk.cas_id).expect("manifesto validado");
         let mut cas = [0_u8; 32];
         cas.copy_from_slice(&decoded);
-        match state.storage.contains_cas(&account, &cas) {
-            Ok(true) => {}
-            Ok(false) => missing.push(chunk.cas_id.to_ascii_lowercase()),
+        match state.storage.get_by_cas(&account, &cas) {
+            Ok(payload) => {
+                match validar_comprimento_chunk(chunk.length, payload.len()) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return error_response(
+                            StatusCode::BAD_REQUEST,
+                            "comprimento_chunk_invalido",
+                            "O comprimento declarado no manifesto nao corresponde ao chunk armazenado",
+                        );
+                    }
+                    Err(message) => {
+                        return error_response(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "chunk_corrompido",
+                            message,
+                        );
+                    }
+                }
+            }
+            Err(StorageError::NotFound) => missing.push(chunk.cas_id.to_ascii_lowercase()),
             Err(error) => return storage_error(error),
         }
     }
@@ -1228,6 +1276,13 @@ async fn notify_commit(
         Json(serde_json::json!({"estado":"notificacao_agendada"})),
     )
         .into_response()
+}
+
+fn validar_comprimento_chunk(comprimento_declarado: u64, tamanho_cifrado: usize) -> Result<bool, String> {
+    let tamanho_original = tamanho_cifrado
+        .checked_sub(49)
+        .ok_or_else(|| "Payload cifrado menor que o cabecalho e a tag AEAD".to_owned())?;
+    Ok(u64::try_from(tamanho_original).map_err(|error| error.to_string())? == comprimento_declarado)
 }
 
 fn validate_manifest(manifest: &FileManifest) -> Result<(), String> {
@@ -2027,6 +2082,13 @@ mod tests {
 
         assert!(state.commits.pending().unwrap().is_empty());
         server.abort();
+    }
+
+    #[test]
+    fn manifesto_rejeita_comprimento_diferente_do_payload_cifrado() {
+        assert!(validar_comprimento_chunk(100, 149).unwrap());
+        assert!(!validar_comprimento_chunk(99, 149).unwrap());
+        assert!(validar_comprimento_chunk(100, 48).is_err());
     }
 
     #[test]
