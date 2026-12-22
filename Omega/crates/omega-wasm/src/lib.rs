@@ -1,10 +1,114 @@
 #![forbid(unsafe_code)]
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
 use omega_core::{
     AccountId, AccountMasterKey, ChunkingConfig, content_id, decrypt_chunk, encrypt_chunk,
     split_content,
 };
 use wasm_bindgen::prelude::*;
+
+#[derive(Serialize)]
+struct CabecalhosAssinados {
+    authorization: String,
+    x_aplicativo: String,
+    x_versao_aplicativo: String,
+    x_chave_id: String,
+    x_data_assinatura: String,
+    x_nonce: String,
+    x_versao_assinatura: String,
+    x_assinatura: String,
+}
+
+fn campo_canonico_valido(valor: &str) -> bool {
+    !valor.is_empty() && !valor.contains('\n') && !valor.contains('\r')
+}
+
+fn assinar_conteudo(
+    metodo: &str,
+    caminho: &str,
+    aplicativo: &str,
+    versao: &str,
+    identificador_chave: &str,
+    data: &str,
+    nonce: &str,
+    token: &str,
+    corpo: &[u8],
+    semente_privada: &[u8],
+) -> Result<String, String> {
+    for campo in [metodo, caminho, aplicativo, versao, identificador_chave, data, nonce, token] {
+        if !campo_canonico_valido(campo) {
+            return Err("campo da assinatura vazio ou com quebra de linha".to_owned());
+        }
+    }
+    if !caminho.starts_with('/') {
+        return Err("caminho da requisicao deve iniciar com /".to_owned());
+    }
+    if semente_privada.len() != 32 {
+        return Err("semente Ed25519 deve conter exatamente 32 bytes".to_owned());
+    }
+    let mut semente = [0_u8; 32];
+    semente.copy_from_slice(semente_privada);
+    let chave = SigningKey::from_bytes(&semente);
+    semente.fill(0);
+    let hash_token = hex::encode(Sha256::digest(token.as_bytes()));
+    let hash_corpo = hex::encode(Sha256::digest(corpo));
+    let canonico = format!(
+        "ALPHA-CORE-REQUEST-V1\n{metodo}\n{caminho}\n{aplicativo}\n{versao}\n{identificador_chave}\n{data}\n{nonce}\n{hash_token}\n{hash_corpo}"
+    );
+    Ok(BASE64.encode(chave.sign(canonico.as_bytes()).to_bytes()))
+}
+
+#[wasm_bindgen]
+pub fn assinar_requisicao(
+    metodo: &str,
+    caminho: &str,
+    aplicativo: &str,
+    versao: &str,
+    identificador_chave: &str,
+    token: &str,
+    corpo: &[u8],
+    semente_privada: &[u8],
+) -> Result<JsValue, JsValue> {
+    let mut nonce_bytes = [0_u8; 16];
+    getrandom::getrandom(&mut nonce_bytes)
+        .map_err(|error| JsValue::from_str(&format!("falha ao gerar nonce: {error}")))?;
+    let nonce = hex::encode(nonce_bytes);
+    let instante = js_sys::Date::now() / 1000.0;
+    if !instante.is_finite() || instante < 0.0 {
+        return Err(JsValue::from_str("relogio do navegador invalido"));
+    }
+    let data = (instante.floor() as u64).to_string();
+    let assinatura = assinar_conteudo(
+        metodo,
+        caminho,
+        aplicativo,
+        versao,
+        identificador_chave,
+        &data,
+        &nonce,
+        token,
+        corpo,
+        semente_privada,
+    )
+    .map_err(|error| JsValue::from_str(&error))?;
+    let cabecalhos = CabecalhosAssinados {
+        authorization: format!("Bearer {token}"),
+        x_aplicativo: aplicativo.to_owned(),
+        x_versao_aplicativo: versao.to_owned(),
+        x_chave_id: identificador_chave.to_owned(),
+        x_data_assinatura: data,
+        x_nonce: nonce,
+        x_versao_assinatura: "1".to_owned(),
+        x_assinatura: assinatura,
+    };
+    serde_wasm_bindgen::to_value(&cabecalhos)
+        .map_err(|error| JsValue::from_str(&error.to_string()))
+}
 
 /// Identifica a versao da interface WASM do Omega.
 #[must_use]
@@ -191,6 +295,55 @@ mod tests {
         SessaoChunking, cifrar_chunk, identificador_cas, validar_entrada, versao_estrutural,
     };
     use omega_core::{ChunkingConfig, split_content};
+
+    #[test]
+    fn assinatura_de_requisicao_compativel_com_alpha_core() {
+        let seed = [0x31_u8; 32];
+        let token = "jwt-de-teste";
+        let body = br#"{"chunks":["abc"]}"#;
+        let date = "1800000000";
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let signature_text = super::assinar_conteudo(
+            "POST",
+            "/api/v1/chunks/probe?lote=1",
+            "vault",
+            "1.0.0",
+            "vault-key-01",
+            date,
+            nonce,
+            token,
+            body,
+            &seed,
+        )
+        .unwrap();
+        let signature_bytes = BASE64.decode(signature_text).unwrap();
+        let signature = Signature::from_slice(&signature_bytes).unwrap();
+        let signing_key = SigningKey::from_bytes(&seed);
+        let verifying_key: VerifyingKey = signing_key.verifying_key();
+        let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+        let body_hash = hex::encode(Sha256::digest(body));
+        let canonical = format!(
+            "ALPHA-CORE-REQUEST-V1\nPOST\n/api/v1/chunks/probe?lote=1\nvault\n1.0.0\nvault-key-01\n{date}\n{nonce}\n{token_hash}\n{body_hash}"
+        );
+        assert!(verifying_key.verify_strict(canonical.as_bytes(), &signature).is_ok());
+    }
+
+    #[test]
+    fn rejeita_semente_ed25519_com_tamanho_incorreto() {
+        let resultado = super::assinar_conteudo(
+            "GET",
+            "/health",
+            "vault",
+            "1.0.0",
+            "vault-key-01",
+            "1800000000",
+            "0123456789abcdef",
+            "jwt",
+            b"",
+            &[1_u8; 31],
+        );
+        assert!(resultado.is_err());
+    }
 
     #[test]
     fn identificador_cas_wasm_corresponde_ao_cabecalho_cifrado() {
