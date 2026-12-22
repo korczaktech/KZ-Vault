@@ -2052,11 +2052,18 @@ mod tests {
     #[test]
     fn reconstrui_indice_redb_corrompido_sem_descartar_packfiles() {
         let directory = tempdir().expect("diretorio temporario");
-        let encrypted = encrypt_chunk(&account(), &master_key(), b"recuperacao de indice corrompido").unwrap();
+        let encrypted = encrypt_chunk(
+            &account(),
+            &master_key(),
+            b"recuperacao de indice corrompido",
+        )
+        .unwrap();
         let identifier = encrypted_content_id(&encrypted).unwrap();
         {
             let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
-            storage.put_encrypted_payload(&account(), &encrypted).unwrap();
+            storage
+                .put_encrypted_payload(&account(), &encrypted)
+                .unwrap();
         }
 
         let index_path = directory.path().join("index.redb");
