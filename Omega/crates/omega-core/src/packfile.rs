@@ -96,7 +96,6 @@ impl SegmentManager {
             .ok_or_else(|| io::Error::other("limite de identificadores de segmentos atingido"))?;
         let path = self.directory.join(format!("pack-{id:016x}.pack"));
         let file = OpenOptions::new()
-            .write(true)
             .append(true)
             .create_new(true)
             .open(path)?;
