@@ -33,6 +33,9 @@ pub fn split_content(content: &[u8], config: ChunkingConfig) -> Result<Vec<Chunk
         || config.min_size > config.average_size
         || config.average_size > config.max_size
         || config.max_size > u32::MAX as usize
+        || !config.min_size.is_multiple_of(2)
+        || !config.average_size.is_multiple_of(2)
+        || !config.max_size.is_multiple_of(2)
     {
         return Err("limites FastCDC invalidos");
     }
@@ -120,5 +123,11 @@ mod tests {
             max_size: 30,
         };
         assert!(split_content(b"conteudo", invalid).is_err());
+        let odd = ChunkingConfig {
+            min_size: 9,
+            average_size: 32,
+            max_size: 64,
+        };
+        assert!(split_content(b"conteudo", odd).is_err());
     }
 }

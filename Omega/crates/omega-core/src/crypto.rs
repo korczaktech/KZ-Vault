@@ -86,21 +86,22 @@ pub fn encrypt_chunk(
     plaintext: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
     let id = content_id(master_key, plaintext);
-    let key = keyed_digest(master_key, KEY_CONTEXT, &id);
-    let nonce_digest = keyed_digest(master_key, NONCE_CONTEXT, &id);
+    let mut key = keyed_digest(master_key, KEY_CONTEXT, &id);
+    let mut nonce_digest = keyed_digest(master_key, NONCE_CONTEXT, &id);
     let nonce = &nonce_digest[..NONCE_SIZE];
     let aad = associated_data(&id);
 
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-    let ciphertext = cipher
-        .encrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: plaintext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| CryptoError::AuthenticationFailed)?;
+    let result = cipher.encrypt(
+        Nonce::from_slice(nonce),
+        Payload {
+            msg: plaintext,
+            aad: &aad,
+        },
+    );
+    key.zeroize();
+    nonce_digest.zeroize();
+    let ciphertext = result.map_err(|_| CryptoError::AuthenticationFailed)?;
 
     let mut output = Vec::with_capacity(HEADER_SIZE + ciphertext.len());
     output.push(FORMAT_VERSION);
@@ -124,21 +125,22 @@ pub fn decrypt_chunk(
     let id: [u8; CONTENT_ID_SIZE] = encrypted[1..HEADER_SIZE]
         .try_into()
         .map_err(|_| CryptoError::InvalidFormat)?;
-    let key = keyed_digest(master_key, KEY_CONTEXT, &id);
-    let nonce_digest = keyed_digest(master_key, NONCE_CONTEXT, &id);
+    let mut key = keyed_digest(master_key, KEY_CONTEXT, &id);
+    let mut nonce_digest = keyed_digest(master_key, NONCE_CONTEXT, &id);
     let nonce = &nonce_digest[..NONCE_SIZE];
     let aad = associated_data(&id);
 
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
-    let plaintext = cipher
-        .decrypt(
-            Nonce::from_slice(nonce),
-            Payload {
-                msg: &encrypted[HEADER_SIZE..],
-                aad: &aad,
-            },
-        )
-        .map_err(|_| CryptoError::AuthenticationFailed)?;
+    let result = cipher.decrypt(
+        Nonce::from_slice(nonce),
+        Payload {
+            msg: &encrypted[HEADER_SIZE..],
+            aad: &aad,
+        },
+    );
+    key.zeroize();
+    nonce_digest.zeroize();
+    let plaintext = result.map_err(|_| CryptoError::AuthenticationFailed)?;
 
     if content_id(master_key, &plaintext) != id {
         return Err(CryptoError::ContentIdMismatch);
