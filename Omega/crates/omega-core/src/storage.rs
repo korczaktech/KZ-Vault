@@ -1006,6 +1006,77 @@ mod tests {
     }
 
     #[test]
+    fn put_reader_processa_streaming_e_reconstroi_arquivo() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+        let mut original = Vec::with_capacity(1024 * 1024);
+        let mut state = 0xA5A5_1234_u32;
+        for _ in 0..1024 * 1024 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            original.push(state as u8);
+        }
+        let config = ChunkingConfig {
+            min_size: 8 * 1024,
+            average_size: 32 * 1024,
+            max_size: 64 * 1024,
+        };
+        let references = storage
+            .put_reader(
+                &account(),
+                &master,
+                std::io::Cursor::new(original.clone()),
+                config,
+            )
+            .expect("arquivo processado em fluxo");
+
+        assert!(!references.is_empty());
+        let mut recovered = Vec::with_capacity(original.len());
+        for reference in references {
+            assert_eq!(reference.offset, recovered.len());
+            let plaintext = storage
+                .get_encrypted_chunk(&account(), &master, reference.block_id)
+                .expect("chunk autenticado");
+            assert_eq!(plaintext.len(), reference.length);
+            recovered.extend_from_slice(&plaintext);
+        }
+        assert_eq!(recovered, original);
+    }
+
+    #[test]
+    fn reconstrui_bloom_quando_fingerprint_diverge_com_mesma_contagem() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            storage
+                .put_encrypted_chunk(&account(), &master, b"conteudo autoritativo")
+                .expect("chunk persistido");
+            storage.flush().expect("Bloom persistido");
+        }
+
+        let bloom_path = directory.path().join("bloom.bin");
+        let mut bytes = fs::read(&bloom_path).expect("Bloom lido");
+        bytes[33] ^= 0x80;
+        let checksum_offset = bytes.len() - 32;
+        let checksum = blake3::hash(&bytes[..checksum_offset]);
+        bytes[checksum_offset..].copy_from_slice(checksum.as_bytes());
+        fs::write(&bloom_path, bytes).expect("Bloom divergente gravado");
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("Bloom reconstruido pelo indice");
+        assert!(
+            reopened
+                .contains_chunk(&account(), &master, b"conteudo autoritativo")
+                .expect("consulta exata")
+        );
+    }
+
+    #[test]
     fn chave_mestra_invalida_e_rejeitada() {
         assert!(AccountMasterKey::from_slice(&[1_u8; 31]).is_err());
     }
