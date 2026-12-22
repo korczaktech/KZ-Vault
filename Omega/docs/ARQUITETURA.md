@@ -15,11 +15,23 @@ Omega e o motor de armazenamento distribuido da Korczak Technologies. O motor e 
 
 O nucleo implementa tres componentes:
 
-1. **Packfiles append-only:** registros binarios versionados sao anexados a arquivos `packs/pack-<id>.pack`. Arquivos existentes nunca sao reabertos para escrita depois de reiniciar o processo.
-2. **Gerenciador de segmentos:** cria segmentos sequenciais e rotaciona antes de exceder o limite configurado. Um bloco maior que o limite do segmento pode ocupar sozinho um segmento, desde que respeite `max_block_size`.
-3. **Indice redb:** `index.redb` mapeia a chave composta por conta e identificador do bloco para segmento, offset, tamanho e checksum.
+1. **Packfiles append-only:** registros binarios versionados sao anexados a arquivos `packs/pack-<16 digitos hexadecimais>.pack`. A criacao usa exclusividade; nenhum segmento existente e reaberto para escrita depois de reiniciar o processo.
+2. **Gerenciador de segmentos:** considera somente arquivos regulares com nome canonico, cria identificadores sequenciais e rotaciona quando o proximo registro ultrapassaria `max_segment_size`. Um registro individual maior que esse limite pode ocupar sozinho um segmento, desde que respeite `max_block_size`.
+3. **Indice redb:** `index.redb` mapeia a chave composta por conta e identificador do bloco para segmento, offset, tamanho e checksum. As entradas sao confirmadas em transacoes redb.
 
-A leitura valida assinatura, versao, campos reservados, identificador, conta, tamanhos e checksum BLAKE3.
+A leitura valida os limites do registro contra o tamanho fisico do segmento antes de alocar o payload. Em seguida valida assinatura, versao, campos reservados, identificador, conta, comprimento registrado e checksum BLAKE3. O checksum protege o payload persistido.
+
+### Validacao da Fase 1
+
+Os testes automatizados cobrem:
+- Rotacao quando registros individuais cabem no segmento, incluindo a fronteira exata do limite.
+- Registro maior que o limite do segmento ocupando segmento exclusivo.
+- Reinicializacao iniciando novo segmento, preservando byte a byte os segmentos anteriores.
+- Ignorar arquivos e diretorios que nao correspondem a segmentos regulares canonicos.
+- Escritas concorrentes na mesma instancia sem colisao de identificadores ou perda de dados.
+- Persistencia do indice e recuperacao dos blocos apos reabrir o armazenamento.
+- Isolamento de consulta por conta, rejeicao de configuracao invalida e deteccao de corrupcao no cabecalho e no payload.
+
 
 ## Fase 2 — Criptografia e deduplicacao
 
