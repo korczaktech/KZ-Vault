@@ -1434,6 +1434,17 @@ mod tests {
     }
 
     fn signed_request(method: &str, uri: &str, body: Vec<u8>, content_type: &str) -> Request<Body> {
+        let nonce = Uuid::new_v4().to_string();
+        signed_request_with_nonce(method, uri, body, content_type, &nonce)
+    }
+
+    fn signed_request_with_nonce(
+        method: &str,
+        uri: &str,
+        body: Vec<u8>,
+        content_type: &str,
+        nonce: &str,
+    ) -> Request<Body> {
         let token = token();
         let application = "vault";
         let version = "1.0.0";
@@ -1443,7 +1454,6 @@ mod tests {
             .unwrap()
             .as_secs()
             .to_string();
-        let nonce = Uuid::new_v4().to_string();
         let body_hash = hex::encode(Sha256::digest(&body));
         let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
         let canonical = format!(
@@ -1482,6 +1492,51 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn rejeita_corpo_alterado_apos_assinatura() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let request = signed_request(
+            "POST",
+            "/api/v1/chunks/probe",
+            serde_json::to_vec(&serde_json::json!({"chunks":["00".repeat(32)]})).unwrap(),
+            "application/json",
+        );
+        let (parts, _) = request.into_parts();
+        let request = Request::from_parts(
+            parts,
+            Body::from(r#"{"chunks":[]}"#),
+        );
+        let response = build_router(state).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn rejeita_reutilizacao_de_nonce() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let body = serde_json::to_vec(&serde_json::json!({"chunks":["00".repeat(32)]})).unwrap();
+        let nonce = "nonce-replay-omega-000001";
+        let first = signed_request_with_nonce(
+            "POST",
+            "/api/v1/chunks/probe",
+            body.clone(),
+            "application/json",
+            nonce,
+        );
+        let second = signed_request_with_nonce(
+            "POST",
+            "/api/v1/chunks/probe",
+            body,
+            "application/json",
+            nonce,
+        );
+        let first_response = build_router(state.clone()).oneshot(first).await.unwrap();
+        assert_eq!(first_response.status(), StatusCode::OK);
+        let second_response = build_router(state).oneshot(second).await.unwrap();
+        assert_eq!(second_response.status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]
