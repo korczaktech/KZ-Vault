@@ -1579,7 +1579,9 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
         let encrypted = encrypt_chunk(&account(), &master_key(), b"segmento ativo").unwrap();
-        storage.put_encrypted_payload(&account(), &encrypted).unwrap();
+        storage
+            .put_encrypted_payload(&account(), &encrypted)
+            .unwrap();
         assert!(storage.garbage_collection_inventory(0).unwrap().is_empty());
         storage.seal_active_segment().unwrap();
         assert_eq!(storage.garbage_collection_inventory(0).unwrap().len(), 1);
