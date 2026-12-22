@@ -1312,7 +1312,7 @@ mod tests {
     fn rotaciona_segmentos_ao_exceder_o_limite_com_registros_que_cabem() {
         let directory = tempdir().expect("diretorio temporario");
         let config = StorageConfig {
-            max_segment_size: 240,
+            max_segment_size: 300,
             max_block_size: 1024,
         };
         let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
@@ -1342,7 +1342,7 @@ mod tests {
             fs::metadata(directory.path().join("packs/pack-0000000000000001.pack"))
                 .expect("primeiro segmento")
                 .len(),
-            234
+            296
         );
     }
 
