@@ -2876,7 +2876,7 @@ mod tests {
         let encrypted = encrypt_chunk(&account, &master_key, b"corrida upload gc commit").unwrap();
         let cas_id = encrypted_content_id(&encrypted).unwrap();
         let cas_hex = hex::encode(cas_id);
-        let state = test_state_with_callback_and_gc(
+        let mut state = test_state_with_callback_and_gc(
             directory.path(),
             String::new(),
             "http://127.0.0.1:9/gc".to_owned(),
