@@ -58,10 +58,10 @@ impl AppConfig {
             std::env::var("ALPHA_CORE_INTROSPECTION_URL").unwrap_or_else(|_| {
                 "https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect".to_owned()
             });
-        if !callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1") {
-            return Err(
-                "ALPHA_CORE_COMMIT_URL deve usar HTTPS (HTTP somente para loopback)".to_owned(),
-            );
+        if (!callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1"))
+            || (!introspection_url.starts_with("https://") && !introspection_url.starts_with("http://127.0.0.1"))
+        {
+            return Err("URLs do Alpha Core devem usar HTTPS (HTTP somente para loopback)".to_owned());
         }
         let callback_token = std::env::var("ALPHA_CORE_TOKEN")
             .map_err(|_| "ALPHA_CORE_TOKEN nao configurado".to_owned())?;
@@ -88,11 +88,7 @@ impl AppConfig {
             .parse()
             .map_err(|_| "OMEGA_BIND invalido".to_owned())?;
         Ok(Self {
-            jwt_secret: jwt_secret.into_bytes(),
-            jwt_issuer: std::env::var("OMEGA_JWT_ISSUER")
-                .unwrap_or_else(|_| "korczaktech".to_owned()),
-            jwt_audience: std::env::var("OMEGA_JWT_AUDIENCE")
-                .unwrap_or_else(|_| "alpha-core".to_owned()),
+            introspection_url,
             callback_url,
             callback_token,
             callback_application,
