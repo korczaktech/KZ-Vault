@@ -1,0 +1,12 @@
+[package]
+name = "omega-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+omega-core = { path = "../omega-core" }
+
+[lints]
+workspace = true
