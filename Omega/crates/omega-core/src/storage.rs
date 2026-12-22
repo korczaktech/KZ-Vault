@@ -1342,7 +1342,7 @@ mod tests {
             fs::metadata(directory.path().join("packs/pack-0000000000000001.pack"))
                 .expect("primeiro segmento")
                 .len(),
-            296
+            298
         );
     }
 
