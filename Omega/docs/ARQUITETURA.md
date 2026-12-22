@@ -43,9 +43,9 @@ A chave mestra da conta e fornecida pelo cliente como exatamente 32 bytes. O tip
 Para cada chunk:
 
 1. Calcula-se `plaintext_hash = BLAKE3(plaintext)`.
-2. O identificador CAS e derivado com BLAKE3 keyed usando a chave mestra e o dominio `omega/account-cas-content-id/v1`.
-3. A chave ChaCha20 e derivada com BLAKE3 keyed e o dominio `omega/chunk-encryption-key/v1`.
-4. O nonce de 96 bits e derivado separadamente com BLAKE3 keyed e o dominio `omega/chunk-encryption-nonce/v1`.
+2. O identificador CAS e derivado com BLAKE3 keyed usando a chave mestra, o identificador da conta e o dominio `omega/account-cas-content-id/v1`.
+3. A chave ChaCha20 e derivada com BLAKE3 keyed usando a mesma vinculacao a conta e o dominio `omega/chunk-encryption-key/v1`.
+4. O nonce de 96 bits e derivado separadamente com BLAKE3 keyed, incluindo a conta, e o dominio `omega/chunk-encryption-nonce/v1`.
 5. O AAD vincula o dominio do formato e o identificador CAS.
 
 Os dominios independentes impedem reutilizar a mesma saida derivada para papeis diferentes. O identificador CAS e keyed por conta; o hash simples do plaintext nao e armazenado como identificador publico.
@@ -88,7 +88,7 @@ O Bloom Filter e um indice probabilistico auxiliar sobre as chaves CAS:
 
 ### Interface WebAssembly
 
-O cliente WASM expoe cifragem, decifragem autenticada e calculo de limites FastCDC. A chave mestra e passada pelo chamador; nao e armazenada no modulo.
+O cliente WASM expoe cifragem, decifragem autenticada e calculo de limites FastCDC. As funcoes criptograficas recebem o identificador da conta e a chave mestra; a chave e passada pelo chamador e nao e armazenada no modulo.
 
 ## Consistencia de escrita
 
@@ -121,7 +121,7 @@ Todos os inteiros multibyte usam big-endian. O checksum cobre o payload persisti
 
 ## Limites
 
-`StorageConfig` permite configurar `max_segment_size` e `max_block_size`. Os valores padrao sao 64 MiB. O tamanho maximo do identificador de conta e 65.535 bytes.
+`StorageConfig` permite configurar `max_segment_size` e `max_block_size`. Os valores padrao sao 64 MiB. `max_block_size` limita o plaintext original; o registro cifrado pode acrescentar 49 bytes (versao, identificador CAS e tag AEAD). O tamanho maximo do identificador de conta e 65.535 bytes.
 
 ## Fronteira Alpha Core
 

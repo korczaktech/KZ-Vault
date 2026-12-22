@@ -34,12 +34,14 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 ## Fase 2 — Criptografia e deduplicacao (20%)
 
-- [ ] Derivacao de chaves BLAKE3 keyed vinculada a conta e separacao de dominios (5%)
-- [ ] Criptografia autenticada ChaCha20-Poly1305 antes da persistencia, com limites de payload coerentes (5%)
-- [ ] Deduplicacao CAS isolada criptograficamente por conta (5%)
-- [ ] FastCDC, edicao incremental e Bloom Filter persistente/reconstruivel (5%)
+- [x] Derivacao de chaves BLAKE3 keyed vinculada a conta e separacao de dominios (5%)
+- [x] Criptografia autenticada ChaCha20-Poly1305 antes da persistencia, com limites de payload coerentes (5%)
+- [x] Deduplicacao CAS isolada criptograficamente por conta (5%)
+- [x] FastCDC, edicao incremental e Bloom Filter persistente/reconstruivel (5%)
 
-**Estado:** em implementacao. A conclusao depende da validacao de isolamento criptografico por conta, protecao da API de escrita e testes de limites cifrados.
+**Estado:** concluida (20%). Derivacao BLAKE3 keyed vinculada ao identificador da conta, ChaCha20-Poly1305 autenticado, escrita de usuario exclusivamente cifrada, CAS isolado por conta, FastCDC incremental e Bloom Filter persistente com reconstrução a partir do indice redb.
+
+**Evidencia de CI:** execucao `51016279120`, com Rustfmt, Clippy, 39 testes do omega-core e verificacao WebAssembly aprovados.
 
 ## Fase 3 — Protocolo e integracao (20%)
 
@@ -64,4 +66,4 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 ## Regra de conclusao
 
-Compilar nao encerra uma fase. Cada entrega precisa de implementacao, testes adequados e verificacao dos criterios de aceite. Nenhuma funcionalidade das fases 2 a 5 e contabilizada nesta fase.
+Compilar nao encerra uma fase. Cada entrega precisa de implementacao, testes adequados e verificacao dos criterios de aceite. As funcionalidades de fases posteriores nao sao contabilizadas antecipadamente.
