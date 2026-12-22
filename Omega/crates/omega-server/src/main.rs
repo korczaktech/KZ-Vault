@@ -390,6 +390,10 @@ fn error_response(status: StatusCode, code: &'static str, message: impl Into<Str
         .into_response()
 }
 
+fn assert_send<T: Send>(value: &T) {
+    let _ = value;
+}
+
 fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get(name)
@@ -630,10 +634,16 @@ async fn authenticate(request: Request<Body>, next: Next) -> Response {
         cache.retain(|_, identity| identity.expires_at > now as u64);
         cache.get(&token_hash).cloned()
     };
+    assert_send(&state);
+    assert_send(&parts);
+    assert_send(&body);
+    assert_send(&next);
     let cached = match cached {
         Some(identity) => identity,
         None => {
-            match introspect_client_token(&state, &token, &application, &version, &key_id).await {
+            let introspection = introspect_client_token(&state, &token, &application, &version, &key_id);
+            assert_send(&introspection);
+            match introspection.await {
                 Ok(identity) => {
                     if let Ok(mut cache) = state.token_cache.lock() {
                         cache.insert(token_hash, identity.clone());
