@@ -27,6 +27,7 @@ Os testes automatizados cobrem:
 - Rotacao quando registros individuais cabem no segmento, incluindo a fronteira exata do limite.
 - Registro maior que o limite do segmento ocupando segmento exclusivo.
 - Reinicializacao iniciando novo segmento, preservando byte a byte os segmentos anteriores.
+- Rejeicao de segmentos truncados antes da leitura/alocacao do payload.
 - Ignorar arquivos e diretorios que nao correspondem a segmentos regulares canonicos.
 - Escritas concorrentes na mesma instancia sem colisao de identificadores ou perda de dados.
 - Persistencia do indice e recuperacao dos blocos apos reabrir o armazenamento.

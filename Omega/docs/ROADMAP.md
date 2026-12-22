@@ -30,7 +30,7 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 **Estado:** concluida (20%). Os quatro entregaveis foram implementados e validados com testes de rotacao real, fronteira de capacidade, segmento exclusivo para registro grande, reinicializacao sem reescrita de segmentos anteriores, concorrencia na instancia, persistencia redb, isolamento por conta e corrupcao de cabecalho/payload.
 
-**Evidencia de CI:** execucao `51013871062`, com Rustfmt, Clippy, 37 testes do omega-core e verificacao WebAssembly aprovados.
+**Evidencia de CI:** execucao `51014518391`, com Rustfmt, Clippy, 38 testes do omega-core e verificacao WebAssembly aprovados.
 
 ## Fase 2 — Criptografia e deduplicacao (20%)
 
