@@ -1,8 +1,11 @@
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::bloom::BloomFilter;
+use crate::chunking::{ChunkingConfig, split_content};
+use crate::crypto::{AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypt_chunk};
 use crate::index::{IndexEntry, PersistentIndex};
 use crate::packfile::{RECORD_HEADER_SIZE, RECORD_MAGIC, RECORD_VERSION, SegmentManager};
 use crate::{AccountId, BlockId};
@@ -25,11 +28,20 @@ impl Default for StorageConfig {
     }
 }
 
+/// Referencia fisica de um chunk dentro de um arquivo dividido.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChunkReference {
+    pub offset: usize,
+    pub length: usize,
+    pub block_id: BlockId,
+}
+
 /// Falhas possiveis nas operacoes do motor de armazenamento.
 #[derive(Debug)]
 pub enum StorageError {
     Io(io::Error),
     Index(String),
+    Crypto(CryptoError),
     InvalidConfiguration(&'static str),
     Corrupt(String),
     NotFound,
@@ -40,6 +52,7 @@ impl std::fmt::Display for StorageError {
         match self {
             Self::Io(error) => write!(formatter, "erro de I/O: {error}"),
             Self::Index(error) => write!(formatter, "erro no indice persistente: {error}"),
+            Self::Crypto(error) => write!(formatter, "erro criptografico: {error}"),
             Self::InvalidConfiguration(error) => {
                 write!(formatter, "configuracao invalida: {error}")
             }
@@ -53,6 +66,7 @@ impl std::error::Error for StorageError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
+            Self::Crypto(error) => Some(error),
             _ => None,
         }
     }
@@ -64,12 +78,21 @@ impl From<io::Error> for StorageError {
     }
 }
 
-/// Armazenamento append-only com segmentos e indice redb persistente.
+impl From<CryptoError> for StorageError {
+    fn from(error: CryptoError) -> Self {
+        Self::Crypto(error)
+    }
+}
+
+/// Armazenamento append-only com indice redb, CAS por conta e Bloom Filter.
 pub struct Storage {
     root: PathBuf,
     config: StorageConfig,
     index: PersistentIndex,
     segments: Mutex<SegmentManager>,
+    bloom: Mutex<BloomFilter>,
+    bloom_path: PathBuf,
+    write_lock: Mutex<()>,
 }
 
 impl Storage {
@@ -92,8 +115,17 @@ impl Storage {
         }
 
         let root = root.as_ref().to_path_buf();
-        std::fs::create_dir_all(&root)?;
+        fs::create_dir_all(&root)?;
         let index = PersistentIndex::open(&root.join("index.redb"))?;
+        let bloom_path = root.join("bloom.bin");
+        let cas_count = index.cas_count()?;
+        let (bloom, rebuilt) = match BloomFilter::load(&bloom_path, cas_count)? {
+            Some(filter) => (filter, false),
+            None => (BloomFilter::from_keys(&index.cas_keys()?), true),
+        };
+        if rebuilt {
+            bloom.persist(&bloom_path)?;
+        }
         let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
 
         Ok(Self {
@@ -101,19 +133,196 @@ impl Storage {
             config,
             index,
             segments: Mutex::new(segments),
+            bloom: Mutex::new(bloom),
+            bloom_path,
+            write_lock: Mutex::new(()),
         })
     }
 
-    /// Persiste um novo bloco e retorna seu identificador.
+    /// Persiste um bloco sem criptografia.
     ///
-    /// O registro e sincronizado no packfile antes do commit do indice.
-    /// Blocos iguais ainda sao gravados separadamente; deduplicacao pertence
-    /// a Fase 2.
+    /// Esta operacao de baixo nivel e mantida para dados internos. Conteudo
+    /// de usuario deve usar put_encrypted_chunk.
     ///
     /// # Errors
     ///
     /// Retorna erro para limites invalidos, falhas de disco ou falhas no indice.
     pub fn put(&self, account: &AccountId, payload: &[u8]) -> Result<BlockId, StorageError> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+        self.write_payload(account, payload, None)
+    }
+
+    /// Cifra e persiste um chunk, reutilizando o bloco CAS quando ele ja existe.
+    ///
+    /// A chave mestra e fornecida pelo cliente e nunca e persistida no disco.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro para chave, tamanho, integridade, disco ou indice invalidos.
+    pub fn put_encrypted_chunk(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        plaintext: &[u8],
+    ) -> Result<BlockId, StorageError> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+
+        let payload_len = u64::try_from(plaintext.len())
+            .map_err(|_| StorageError::InvalidConfiguration("chunk grande demais"))?;
+        if payload_len > self.config.max_block_size {
+            return Err(StorageError::InvalidConfiguration(
+                "chunk excede max_block_size",
+            ));
+        }
+
+        let identifier = content_id(master_key, plaintext);
+        let cas_key = make_cas_key(account, &identifier);
+        let bloom_might_contain = self
+            .bloom
+            .lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
+            .contains(&cas_key);
+
+        if bloom_might_contain {
+            if let Some(block_id) = self.index.get_cas(&cas_key)? {
+                return Ok(block_id);
+            }
+        }
+
+        let encrypted = encrypt_chunk(master_key, plaintext)?;
+        let block_id = self.write_payload(account, &encrypted, Some(&cas_key))?;
+        self.bloom
+            .lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
+            .insert(&cas_key);
+        Ok(block_id)
+    }
+
+    /// Divide um arquivo com FastCDC e persiste apenas os chunks ainda ausentes.
+    ///
+    /// A identidade CAS faz com que edicoes locais reutilizem chunks inalterados.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se os limites de chunking forem invalidos ou alguma gravacao falhar.
+    pub fn put_file(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        content: &[u8],
+        chunking: ChunkingConfig,
+    ) -> Result<Vec<ChunkReference>, StorageError> {
+        let chunks = split_content(content, chunking)
+            .map_err(StorageError::InvalidConfiguration)?;
+        let mut references = Vec::with_capacity(chunks.len());
+        for chunk in chunks {
+            let length = chunk.bytes.len();
+            let block_id = self.put_encrypted_chunk(account, master_key, &chunk.bytes)?;
+            references.push(ChunkReference {
+                offset: chunk.offset,
+                length,
+                block_id,
+            });
+        }
+        Ok(references)
+    }
+
+    /// Le e decifra um chunk previamente persistido.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se o bloco nao existir ou se a autenticacao falhar.
+    pub fn get_encrypted_chunk(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        block_id: BlockId,
+    ) -> Result<Vec<u8>, StorageError> {
+        let encrypted = self.get(account, block_id)?;
+        decrypt_chunk(master_key, &encrypted).map_err(StorageError::from)
+    }
+
+    /// Verifica a existencia exata de um chunk usando Bloom e o indice CAS.
+    ///
+    /// Um falso positivo do Bloom Filter nunca e tratado como existencia real.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se o Bloom Filter ou o indice persistente falharem.
+    pub fn contains_chunk(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        plaintext: &[u8],
+    ) -> Result<bool, StorageError> {
+        let identifier = content_id(master_key, plaintext);
+        let key = make_cas_key(account, &identifier);
+        let might_exist = self
+            .bloom
+            .lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
+            .contains(&key);
+        if !might_exist {
+            return Ok(false);
+        }
+        Ok(self.index.get_cas(&key)?.is_some())
+    }
+
+    /// Consulta somente a probabilidade de existencia no Bloom Filter.
+    ///
+    /// true significa possivel existencia; a confirmacao exige consultar o indice.
+    pub fn might_contain_chunk(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        plaintext: &[u8],
+    ) -> Result<bool, StorageError> {
+        let identifier = content_id(master_key, plaintext);
+        let key = make_cas_key(account, &identifier);
+        self.bloom
+            .lock()
+            .map(|filter| filter.contains(&key))
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))
+    }
+
+    /// Persiste o Bloom Filter em arquivo atomico.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se o filtro nao puder ser sincronizado no disco.
+    pub fn flush(&self) -> Result<(), StorageError> {
+        self.bloom
+            .lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
+            .persist(&self.bloom_path)?;
+        Ok(())
+    }
+
+    /// Retorna a quantidade de segmentos de packfile existentes.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro se o diretorio de segmentos nao puder ser lido.
+    pub fn segment_count(&self) -> Result<usize, StorageError> {
+        self.segments
+            .lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
+            .count()
+            .map_err(StorageError::from)
+    }
+
+    fn write_payload(
+        &self,
+        account: &AccountId,
+        payload: &[u8],
+        cas_key: Option<&[u8]>,
+    ) -> Result<BlockId, StorageError> {
         let payload_len = u64::try_from(payload.len())
             .map_err(|_| StorageError::InvalidConfiguration("bloco grande demais"))?;
         if payload_len > self.config.max_block_size {
@@ -147,34 +356,30 @@ impl Storage {
         record.extend_from_slice(account_bytes);
         record.extend_from_slice(payload);
 
-        let key = make_index_key(account, block_id);
+        let block_key = make_index_key(account, block_id);
         let (segment_id, offset) = self
             .segments
             .lock()
             .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
             .append(&record)?;
 
-        self.index.insert(
-            &key,
-            IndexEntry {
-                segment_id,
-                offset,
-                record_len,
-                payload_len,
-                checksum,
-            },
-        )?;
-
+        let entry = IndexEntry {
+            segment_id,
+            offset,
+            record_len,
+            payload_len,
+            checksum,
+        };
+        match cas_key {
+            Some(key) => self
+                .index
+                .insert_with_cas(&block_key, key, entry, block_id)?,
+            None => self.index.insert(&block_key, entry)?,
+        }
         Ok(block_id)
     }
 
-    /// Le um bloco e valida cabecalho, conta, tamanho e checksum.
-    ///
-    /// # Errors
-    ///
-    /// Retorna `NotFound` se o bloco nao estiver no indice e erro de integridade
-    /// se os bytes persistidos nao corresponderem aos metadados registrados.
-    pub fn get(&self, account: &AccountId, block_id: BlockId) -> Result<Vec<u8>, StorageError> {
+    fn get(&self, account: &AccountId, block_id: BlockId) -> Result<Vec<u8>, StorageError> {
         let key = make_index_key(account, block_id);
         let entry = self.index.get(&key)?.ok_or(StorageError::NotFound)?;
         if entry.payload_len > self.config.max_block_size {
@@ -255,18 +460,13 @@ impl Storage {
 
         Ok(payload)
     }
+}
 
-    /// Retorna a quantidade de segmentos de packfile existentes.
-    ///
-    /// # Errors
-    ///
-    /// Retorna erro se o diretorio de segmentos nao puder ser lido.
-    pub fn segment_count(&self) -> Result<usize, StorageError> {
-        self.segments
-            .lock()
-            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
-            .count()
-            .map_err(StorageError::from)
+impl Drop for Storage {
+    fn drop(&mut self) {
+        if let Ok(filter) = self.bloom.get_mut() {
+            let _ = filter.persist(&self.bloom_path);
+        }
     }
 }
 
@@ -283,18 +483,34 @@ fn make_index_key(account: &AccountId, block_id: BlockId) -> Vec<u8> {
     key
 }
 
+fn make_cas_key(account: &AccountId, identifier: &[u8; 32]) -> Vec<u8> {
+    let account_bytes = account.as_bytes();
+    let mut key = Vec::with_capacity(2 + account_bytes.len() + identifier.len());
+    key.extend_from_slice(
+        &u16::try_from(account_bytes.len())
+            .expect("identificador validado na criacao")
+            .to_be_bytes(),
+    );
+    key.extend_from_slice(account_bytes);
+    key.extend_from_slice(identifier);
+    key
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, OpenOptions};
-    use std::io::{Seek, SeekFrom, Write};
+    use std::fs;
 
     use tempfile::tempdir;
 
     use super::{Storage, StorageConfig, StorageError};
-    use crate::AccountId;
+    use crate::{AccountId, AccountMasterKey, ChunkingConfig};
 
     fn account() -> AccountId {
         AccountId::new("conta-teste").expect("conta valida")
+    }
+
+    fn master_key() -> AccountMasterKey {
+        AccountMasterKey::new([0x42_u8; 32])
     }
 
     #[test]
@@ -324,9 +540,7 @@ mod tests {
         let reopened = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento reaberto");
         assert_eq!(
-            reopened
-                .get(&account(), block_id)
-                .expect("bloco recuperado"),
+            reopened.get(&account(), block_id).expect("bloco recuperado"),
             b"dado persistente"
         );
     }
@@ -340,13 +554,9 @@ mod tests {
         };
         let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
 
-        storage
-            .put(&account(), &[1_u8; 40])
-            .expect("primeiro bloco");
+        storage.put(&account(), &[1_u8; 40]).expect("primeiro bloco");
         storage.put(&account(), &[2_u8; 40]).expect("segundo bloco");
-        storage
-            .put(&account(), &[3_u8; 40])
-            .expect("terceiro bloco");
+        storage.put(&account(), &[3_u8; 40]).expect("terceiro bloco");
 
         assert_eq!(storage.segment_count().expect("segmentos listados"), 3);
     }
@@ -356,9 +566,7 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
-        let block_id = storage
-            .put(&account(), b"segredo")
-            .expect("bloco persistido");
+        let block_id = storage.put(&account(), b"segredo").expect("bloco persistido");
         let outra_conta = AccountId::new("outra-conta").expect("conta valida");
 
         assert!(matches!(
@@ -369,6 +577,9 @@ mod tests {
 
     #[test]
     fn detecta_corrupcao_no_payload() {
+        use std::fs::OpenOptions;
+        use std::io::{Seek, SeekFrom, Write};
+
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
@@ -415,24 +626,154 @@ mod tests {
     }
 
     #[test]
-    fn blocos_iguais_sao_gravados_separadamente_nesta_fase() {
+    fn blocos_iguais_sao_gravados_separadamente_na_api_bruta() {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
 
-        let first = storage
-            .put(&account(), b"mesmo conteudo")
-            .expect("primeiro");
+        let first = storage.put(&account(), b"mesmo conteudo").expect("primeiro");
         let second = storage.put(&account(), b"mesmo conteudo").expect("segundo");
 
         assert_ne!(first, second);
+        assert_eq!(storage.get(&account(), first).expect("primeiro lido"), b"mesmo conteudo");
+        assert_eq!(storage.get(&account(), second).expect("segundo lido"), b"mesmo conteudo");
+    }
+
+    #[test]
+    fn deduplica_conteudo_na_mesma_conta() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+
+        let first = storage
+            .put_encrypted_chunk(&account(), &master, b"chunk repetido")
+            .expect("primeiro chunk");
+        let second = storage
+            .put_encrypted_chunk(&account(), &master, b"chunk repetido")
+            .expect("segundo chunk");
+
+        assert_eq!(first, second);
+        assert_eq!(storage.segment_count().expect("segmentos"), 1);
         assert_eq!(
-            storage.get(&account(), first).expect("primeiro lido"),
-            b"mesmo conteudo"
+            storage
+                .get_encrypted_chunk(&account(), &master, first)
+                .expect("chunk decifrado"),
+            b"chunk repetido"
         );
-        assert_eq!(
-            storage.get(&account(), second).expect("segundo lido"),
-            b"mesmo conteudo"
-        );
+    }
+
+    #[test]
+    fn nao_deduplica_entre_contas() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let first_key = master_key();
+        let second_account = AccountId::new("outra-conta").expect("conta valida");
+        let second_key = AccountMasterKey::new([0x24_u8; 32]);
+
+        let first = storage
+            .put_encrypted_chunk(&account(), &first_key, b"mesmo conteudo")
+            .expect("primeira conta");
+        let second = storage
+            .put_encrypted_chunk(&second_account, &second_key, b"mesmo conteudo")
+            .expect("segunda conta");
+
+        assert_ne!(first, second);
+        assert_eq!(storage.segment_count().expect("segmentos"), 1);
+    }
+
+    #[test]
+    fn cas_persiste_apos_reinicio() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        let first = {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            storage
+                .put_encrypted_chunk(&account(), &master, b"persistente")
+                .expect("chunk persistido")
+        };
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento reaberto");
+        let second = reopened
+            .put_encrypted_chunk(&account(), &master, b"persistente")
+            .expect("chunk encontrado");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn bloom_filter_e_reconstruido_se_estiver_corrompido() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            storage
+                .put_encrypted_chunk(&account(), &master, b"indice autoritativo")
+                .expect("chunk persistido");
+            storage.flush().expect("Bloom persistido");
+        }
+        fs::write(directory.path().join("bloom.bin"), b"corrompido")
+            .expect("Bloom corrompido");
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("Bloom reconstruido");
+        assert!(reopened
+            .contains_chunk(&account(), &master, b"indice autoritativo")
+            .expect("consulta CAS"));
+    }
+
+    #[test]
+    fn filtro_bloom_nao_substitui_a_confirmacao_no_indice() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+
+        assert!(!storage
+            .contains_chunk(&account(), &master, b"nao armazenado")
+            .expect("consulta exata"));
+    }
+
+    #[test]
+    fn edicao_incremental_reutiliza_chunks_inalterados() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+        let mut original = Vec::with_capacity(2 * 1024 * 1024);
+        let mut state = 0x1234_5678_u32;
+        for _ in 0..2 * 1024 * 1024 {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            original.push(state as u8);
+        }
+        let mut edited = original.clone();
+        edited.splice(0..128, [0xAA_u8; 128]);
+
+        let config = ChunkingConfig {
+            min_size: 8 * 1024,
+            average_size: 32 * 1024,
+            max_size: 64 * 1024,
+        };
+        let first = storage
+            .put_file(&account(), &master, &original, config)
+            .expect("arquivo original");
+        let second = storage
+            .put_file(&account(), &master, &edited, config)
+            .expect("arquivo editado");
+
+        let reused = second
+            .iter()
+            .filter(|chunk| first.iter().any(|previous| previous.block_id == chunk.block_id))
+            .count();
+        assert!(reused > 0);
+    }
+
+    #[test]
+    fn chave_mestra_invalida_e_rejeitada() {
+        assert!(AccountMasterKey::from_slice(&[1_u8; 31]).is_err());
     }
 }
