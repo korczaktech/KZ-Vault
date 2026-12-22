@@ -535,7 +535,8 @@ impl LeaseStore {
             {
                 continue;
             }
-            let lease: LeaseRecord = read_json(&entry.path()).map_err(|error| format!("{error:?}"))?;
+            let lease: LeaseRecord =
+                read_json(&entry.path()).map_err(|error| format!("{error:?}"))?;
             if lease.expires_at_unix > now {
                 for cas in lease.cas_ids {
                     active.insert((lease.account.clone(), cas));
@@ -2682,15 +2683,20 @@ mod tests {
             String::new(),
             format!("http://{address}/gc"),
         );
-        state.storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
         state.storage.seal_active_segment().unwrap();
         let pack_path = directory
             .path()
             .join("storage/packs/pack-0000000000000001.pack");
-        let pack = std::fs::OpenOptions::new().write(true).open(&pack_path).unwrap();
-        pack.set_times(
-            std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH),
-        ).unwrap();
+        let pack = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pack_path)
+            .unwrap();
+        pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
 
         let identidade = AuthenticatedAccount {
             account: "conta-teste".to_owned(),
@@ -2704,7 +2710,8 @@ mod tests {
             Json(GarbageCollectionRequest {
                 minimum_age_seconds: Some(3600),
             }),
-        ).await;
+        )
+        .await;
         assert_eq!(primeira.status(), StatusCode::OK);
         let primeira_body = to_bytes(primeira.into_body(), 64 * 1024).await.unwrap();
         let primeira_json: serde_json::Value = serde_json::from_slice(&primeira_body).unwrap();
