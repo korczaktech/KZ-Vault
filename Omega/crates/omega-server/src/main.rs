@@ -60,9 +60,12 @@ impl AppConfig {
                 "https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect".to_owned()
             });
         if (!callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1"))
-            || (!introspection_url.starts_with("https://") && !introspection_url.starts_with("http://127.0.0.1"))
+            || (!introspection_url.starts_with("https://")
+                && !introspection_url.starts_with("http://127.0.0.1"))
         {
-            return Err("URLs do Alpha Core devem usar HTTPS (HTTP somente para loopback)".to_owned());
+            return Err(
+                "URLs do Alpha Core devem usar HTTPS (HTTP somente para loopback)".to_owned(),
+            );
         }
         let callback_token = std::env::var("ALPHA_CORE_TOKEN")
             .map_err(|_| "ALPHA_CORE_TOKEN nao configurado".to_owned())?;
