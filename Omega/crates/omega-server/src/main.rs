@@ -1508,6 +1508,25 @@ async fn acquire_lease(
     Json(request): Json<LeaseRequest>,
 ) -> Response {
     let _gc_guard = state.gc_lock.lock().await;
+    let account = match AccountId::new(identity.account.clone()) {
+        Ok(account) => account,
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error.to_string()),
+    };
+    for cas in &request.cas_ids {
+        let decoded = match hex::decode(cas) {
+            Ok(decoded) if decoded.len() == 32 => decoded,
+            _ => return error_response(StatusCode::BAD_REQUEST, "cas_invalido", "Identificador CAS invalido"),
+        };
+        let identifier: [u8; 32] = match decoded.as_slice().try_into() {
+            Ok(identifier) => identifier,
+            Err(_) => return error_response(StatusCode::BAD_REQUEST, "cas_invalido", "Identificador CAS invalido"),
+        };
+        match state.storage.contains_cas(&account, &identifier) {
+            Ok(true) => {}
+            Ok(false) => return error_response(StatusCode::CONFLICT, "chunk_ausente", "O CAS nao existe nesta conta"),
+            Err(error) => return storage_error(error),
+        }
+    }
     match state.leases.acquire(
         &identity.account,
         request.cas_ids,
@@ -2773,7 +2792,11 @@ mod tests {
     async fn lease_http_e_persistente_e_pode_ser_liberado() {
         let directory = tempfile::tempdir().unwrap();
         let state = test_state(directory.path());
-        let cas = "a".repeat(64);
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::new([7_u8; 32]);
+        let encrypted = encrypt_chunk(&account, &master_key, b"chunk protegido").unwrap();
+        let cas = hex::encode(encrypted_content_id(&encrypted).unwrap());
+        state.storage.put_encrypted_payload(&account, &encrypted).unwrap();
         let response = build_router(state.clone())
             .oneshot(signed_request(
                 "POST",
