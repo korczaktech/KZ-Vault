@@ -14,5 +14,7 @@ pub use chunking::{Chunk, ChunkingConfig, split_content, stream_content};
 pub use crypto::{
     AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypt_chunk, encrypted_content_id,
 };
-pub use storage::{GarbageCollectionBlock, IntegrityReport, ChunkReference, Storage, StorageConfig, StorageError};
+pub use storage::{
+    ChunkReference, GarbageCollectionBlock, IntegrityReport, Storage, StorageConfig, StorageError,
+};
 pub use types::{AccountId, BlockId};
