@@ -2291,14 +2291,14 @@ mod tests {
                 segments.insert(inventory[0].segment_id);
                 let mut verified = HashSet::new();
                 verified.insert((account.as_str().to_owned(), hex::encode(identifier)));
-                set_gc_failpoint(stage);
+                super::set_gc_failpoint(stage);
                 assert!(
                     storage
                         .collect_unreferenced_segments(&segments, &verified)
                         .is_err()
                 );
             }
-            set_gc_failpoint(0);
+            super::set_gc_failpoint(0);
             let recovered = Storage::open(directory.path(), StorageConfig::default()).unwrap();
             if stage == 1 {
                 assert!(recovered.contains_cas(&account, &identifier).unwrap());
