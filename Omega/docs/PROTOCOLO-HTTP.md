@@ -12,6 +12,9 @@ Todas as rotas abaixo, exceto `GET /health`, exigem JWT HS256 emitido pelo Alpha
 | GET | `/api/v1/chunks/{cas_id}` | Recupera payload cifrado |
 | POST | `/api/v1/manifests/commit` | Valida e confirma manifesto |
 | POST | `/api/v1/commits/{key}/notify` | Solicita envio imediato do callback |
+| POST | `/api/v1/leases` | Cria lease para proteger chunks durante uso |
+| POST | `/api/v1/leases/{lease_id}/release` | Libera lease da propria conta |
+| POST | `/api/v1/gc/run` | Executa GC administrativo com verificacao Alpha Core |
 
 ## Autenticacao
 
@@ -103,6 +106,34 @@ O Alpha Core persiste o manifesto na colecao `commits_omega`, com indice unico p
 
 Falhas de rede, HTTP 408, 425, 429 e respostas 5xx sao repetidas com backoff exponencial de 1, 2, 4, 8, 16, 32 e no maximo 60 segundos. Respostas 4xx permanentes bloqueiam o registro e preservam o erro para diagnostico. Depois de corrigir credencial ou configuracao, `POST /api/v1/commits/{key}/notify` limpa o bloqueio e reativa a tentativa. O registro so e marcado como entregue depois de uma resposta 2xx.
 
+## Leases e Garbage Collection
+
+Antes de iniciar uma leitura ou operacao que dependa de chunks, o cliente pode criar um lease:
+
+`POST /api/v1/leases`
+
+```json
+{"cas_ids":["<64 caracteres hexadecimais>"],"ttl_seconds":300}
+```
+
+O lote aceita de 1 a 512 CAS distintos. O TTL permitido e de 30 a 3.600 segundos; o padrao e 300. A lease e persistida em `OMEGA_DATA_DIR/leases`, isolada pela conta autenticada e sobrevive a reinicializacao. O cliente deve liberar a lease ao concluir:
+
+`POST /api/v1/leases/{lease_id}/release`
+
+A expiracao e automatica; uma lease de outra conta nunca pode ser liberada pelo chamador.
+
+O GC e administrativo e exige permissao `omega:gc:run` ou `admin:*`:
+
+`POST /api/v1/gc/run`
+
+```json
+{"minimum_age_seconds":86400}
+```
+
+A idade padrao e 24 horas e o intervalo aceito e de 1 hora a 30 dias. O Omega ignora segmentos ativos, blocos sem CAS e CAS protegidos por leases. Para cada lote de ate 256 CAS por conta, consulta o Alpha Core em `POST /api/v1/armazenamento/gc/verify-orphans`. A coleta so prossegue se todas as consultas forem concluidas; indisponibilidade do Control Plane cancela a execucao sem excluir dados. Um segmento so e removido se todos os seus registros indexados forem confirmados como orfaos. A exclusao primeiro remove entradas do indice redb em uma transacao e depois remove o packfile; se houver crash entre as etapas, a inicializacao seguinte remove segmentos sem referencias. O Bloom Filter e reconstruido a partir do indice autoritativo.
+
+O endpoint Alpha Core exige a permissao de servico `omega:gc:verify`. Reemita o token do servico Omega depois de atualizar o Alpha Core para receber essa permissao.
+
 ## Configuracao do servidor Omega
 
 Variaveis obrigatorias:
@@ -111,6 +142,7 @@ Variaveis obrigatorias:
 - `ALPHA_CORE_COMMIT_URL`: `https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/commits`.
 - `ALPHA_CORE_TOKEN`: JWT de servico emitido pelo Alpha Core para a aplicacao `vault`, com `gateway:acessar`, `omega:commit:all` e `omega:auth:validate`.
 - `ALPHA_CORE_INTROSPECTION_URL` (padrao `https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect`).
+- `ALPHA_CORE_GC_VERIFY_URL` (padrao `https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/gc/verify-orphans`).
 - `ALPHA_CORE_KEY_ID`: identificador da chave publica correspondente a semente privada do servico.
 - `ALPHA_CORE_SIGNING_SEED_BASE64`: semente Ed25519 de 32 bytes, Base64, cuja chave publica esteja registrada no Alpha Core.
 
