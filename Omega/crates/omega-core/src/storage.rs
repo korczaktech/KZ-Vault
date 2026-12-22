@@ -160,7 +160,7 @@ impl Storage {
 
     /// Persiste um payload ja cifrado pelo cliente WASM, sem receber sua chave mestra.
     ///
-    /// O identificador CAS e extraido do cabecalho autenticado do formato Omega.
+    /// O identificador CAS e extraido do cabecalho versionado do formato Omega.
     /// A autenticidade AEAD e verificada pelo cliente ao decifrar; o motor mantem
     /// o payload opaco e o associa ao namespace da conta.
     ///
@@ -588,7 +588,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{Storage, StorageConfig, StorageError};
-    use crate::{AccountId, AccountMasterKey, ChunkingConfig, decrypt_chunk, encrypt_chunk};
+    use crate::{AccountId, AccountMasterKey, ChunkingConfig, CryptoError, decrypt_chunk, encrypt_chunk};
 
     fn account() -> AccountId {
         AccountId::new("conta-teste").expect("conta valida")
@@ -950,7 +950,10 @@ mod tests {
 
         assert_eq!(first, second);
         assert_eq!(storage.get(&account(), first).expect("payload bruto"), encrypted);
-        assert_ne!(storage.get(&account(), first).expect("payload bruto"), plaintext);
+        assert_ne!(
+            storage.get(&account(), first).expect("payload bruto"),
+            plaintext.as_slice()
+        );
         assert_eq!(
             decrypt_chunk(&account(), &master, &encrypted).expect("decifragem no cliente"),
             plaintext
