@@ -456,6 +456,7 @@ impl LeaseStore {
     }
 
     fn release(&self, account: &str, lease_id: &str) -> Result<bool, String> {
+        Uuid::parse_str(lease_id).map_err(|_| "identificador de lease invalido".to_owned())?;
         let _guard = self.lock.lock().map_err(|_| "trava de leases indisponivel".to_owned())?;
         let path = self.path_for(lease_id);
         if !path.exists() {
