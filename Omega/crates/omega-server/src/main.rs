@@ -95,7 +95,7 @@ impl AppConfig {
             .split(',')
             .map(str::trim)
             .filter(|origin| !origin.is_empty())
-            .map(HeaderValue::from_str)
+            .map(|origin| origin.parse::<HeaderValue>())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("OMEGA_CORS_ORIGINS invalido: {error}"))?;
         if cors_origins.is_empty() {
@@ -1887,7 +1887,7 @@ mod tests {
         assert_eq!(
             String::from_utf8(serialized).unwrap(),
             format!(
-                "{{\\"chunks\\":[{{\\"cas_id\\":\\"{}\\",\\"length\\":7,\\"offset\\":0}}],\\"content_type\\":\\"application/octet-stream\\",\\"file_id\\":\\"arquivo-canonico\\",\\"file_name\\":\\"documento.bin\\",\\"size\\":7}}",
+                r#"{{"chunks":[{{"cas_id":"{}","length":7,"offset":0}}],"content_type":"application/octet-stream","file_id":"arquivo-canonico","file_name":"documento.bin","size":7}}"#,
                 "a".repeat(64)
             )
         );
