@@ -155,7 +155,15 @@ impl Storage {
         }
         let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
         let recovered_orphan_segments = segments.remove_unreferenced(&index.segment_ids()?)?;
-        let recovered_tail_segments = segments.recover_unindexed_tails(&index.segment_ranges()?)?;
+        let recovered_tail_segments = segments
+            .recover_unindexed_tails(&index.segment_ranges()?)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::InvalidData {
+                    StorageError::Corrupt(error.to_string())
+                } else {
+                    StorageError::Io(error.to_string())
+                }
+            })?;
 
         let storage = Self {
             root,
