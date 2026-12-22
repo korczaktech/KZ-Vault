@@ -360,6 +360,25 @@ impl CommitStore {
         Ok(pending)
     }
 
+    fn pending_references(&self) -> Result<HashSet<(String, String)>, StoreError> {
+        let mut references = HashSet::new();
+        for entry in fs::read_dir(&self.root).map_err(|error| StoreError::Io(error.to_string()))? {
+            let entry = entry.map_err(|error| StoreError::Io(error.to_string()))?;
+            if !entry.file_type().map_err(|error| StoreError::Io(error.to_string()))?.is_file()
+                || entry.path().extension().and_then(|value| value.to_str()) != Some("json")
+            {
+                continue;
+            }
+            let commit: StoredCommit = read_json(&entry.path())?;
+            if !commit.callback_delivered {
+                for chunk in commit.manifest.chunks {
+                    references.insert((commit.account.clone(), chunk.cas_id.to_ascii_lowercase()));
+                }
+            }
+        }
+        Ok(references)
+    }
+
     fn mark_blocked(&self, commit: &StoredCommit, message: String) -> Result<(), StoreError> {
         let _guard = self
             .lock
@@ -1645,11 +1664,26 @@ async fn run_garbage_collection(
         }
     };
 
+    let mut protegidos = leases.clone();
+    match state.commits.pending_references() {
+        Ok(references) => protegidos.extend(references),
+        Err(StoreError::Io(error)) => {
+            return error_response(StatusCode::SERVICE_UNAVAILABLE, "outbox_indisponivel", error);
+        }
+        Err(StoreError::Conflict) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "outbox_invalida",
+                "Outbox de commits inconsistente",
+            );
+        }
+    }
+
     let mut por_conta: HashMap<String, HashSet<String>> = HashMap::new();
     for block in &inventory {
         if let Some(cas) = &block.cas_id {
             let key = (block.account_id.clone(), cas.clone());
-            if !leases.contains(&key) {
+            if !protegidos.contains(&key) {
                 por_conta
                     .entry(block.account_id.clone())
                     .or_default()
@@ -1673,7 +1707,7 @@ async fn run_garbage_collection(
                 }
             };
             for cas in batch {
-                if !referenced.contains(cas) && !leases.contains(&(account.clone(), cas.clone())) {
+                if !referenced.contains(cas) && !protegidos.contains(&(account.clone(), cas.clone())) {
                     orfaos_verificados.insert((account.clone(), cas.clone()));
                 }
             }
@@ -1691,7 +1725,7 @@ async fn run_garbage_collection(
     for (segment_id, blocks) in por_segmento {
         let todos_orfaos = blocks.iter().all(|block| {
             block.cas_id.as_ref().is_some_and(|cas| {
-                !leases.contains(&(block.account_id.clone(), cas.clone()))
+                !protegidos.contains(&(block.account_id.clone(), cas.clone()))
                     && orfaos_verificados.contains(&(block.account_id.clone(), cas.clone()))
             })
         });
