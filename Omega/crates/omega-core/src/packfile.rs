@@ -104,7 +104,10 @@ impl SegmentManager {
         self.active.as_ref().map(|segment| segment.id)
     }
 
-    pub(crate) fn remove_unreferenced(&self, referenced: &std::collections::HashSet<u64>) -> io::Result<usize> {
+    pub(crate) fn remove_unreferenced(
+        &self,
+        referenced: &std::collections::HashSet<u64>,
+    ) -> io::Result<usize> {
         let mut removed = 0;
         for entry in fs::read_dir(&self.directory)? {
             let entry = entry?;
@@ -145,15 +148,20 @@ impl SegmentManager {
             let mut expected_end = 0_u64;
             for (offset, length) in records {
                 if offset != expected_end {
-                    return Err(io::Error::other("lacuna ou sobreposicao no indice do packfile"));
+                    return Err(io::Error::other(
+                        "lacuna ou sobreposicao no indice do packfile",
+                    ));
                 }
-                expected_end = expected_end.checked_add(length)
+                expected_end = expected_end
+                    .checked_add(length)
                     .ok_or_else(|| io::Error::other("limites do packfile excedidos"))?;
             }
             let file = OpenOptions::new().write(true).open(entry.path())?;
             let actual_length = file.metadata()?.len();
             if actual_length < expected_end {
-                return Err(io::Error::other("packfile truncado abaixo do ultimo registro indexado"));
+                return Err(io::Error::other(
+                    "packfile truncado abaixo do ultimo registro indexado",
+                ));
             }
             if actual_length > expected_end {
                 file.set_len(expected_end)?;
