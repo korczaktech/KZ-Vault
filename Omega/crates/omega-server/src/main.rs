@@ -3418,6 +3418,32 @@ mod tests {
     }
 
     #[test]
+    fn lease_corrompido_e_quarentenado_e_bloqueia_gc_na_janela_conservadora() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LeaseStore::open(directory.path()).unwrap();
+        let corrupt = directory.path().join("lease-truncada.json");
+        fs::write(&corrupt, b"{").unwrap();
+
+        assert!(store.active_pairs().is_err());
+        assert!(!corrupt.exists());
+        assert!(directory.path().join("lease-truncada.corrupt").exists());
+        assert!(store.active_pairs().is_err());
+    }
+
+    #[test]
+    fn abertura_quarentena_lease_corrompida_sem_interromper_recuperacao() {
+        let directory = tempfile::tempdir().unwrap();
+        let corrupt = directory.path().join("lease-corrompida.json");
+        fs::write(&corrupt, b"{").unwrap();
+
+        let store = LeaseStore::open(directory.path()).unwrap();
+
+        assert!(!corrupt.exists());
+        assert!(directory.path().join("lease-corrompida.corrupt").exists());
+        assert!(store.active_pairs().is_err());
+    }
+
+    #[test]
     fn janela_de_quarentena_e_deterministica() {
         let agora = std::time::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
         let recente = agora - std::time::Duration::from_secs(3_599);
