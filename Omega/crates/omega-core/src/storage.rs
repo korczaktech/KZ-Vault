@@ -2076,6 +2076,37 @@ mod tests {
     }
 
     #[test]
+    fn falha_fechado_quando_packfile_corrompido_durante_reconstrucao() {
+        let directory = tempdir().expect("diretorio temporario");
+        let encrypted = encrypt_chunk(
+            &account(),
+            &master_key(),
+            b"packfile deve ser validado integralmente",
+        )
+        .unwrap();
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+            storage
+                .put_encrypted_payload(&account(), &encrypted)
+                .unwrap();
+        }
+
+        let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
+        let mut bytes = fs::read(&pack_path).unwrap();
+        let ultimo = bytes.last_mut().expect("packfile nao vazio");
+        *ultimo ^= 0xff;
+        fs::write(&pack_path, bytes).unwrap();
+        fs::write(directory.path().join("index.redb"), b"redb-corrompido").unwrap();
+
+        assert!(matches!(
+            Storage::open(directory.path(), StorageConfig::default()),
+            Err(StorageError::Corrupt(_))
+        ));
+        assert!(directory.path().join("index.redb.corrupt").exists());
+        assert!(directory.path().join("index.rebuild").exists());
+    }
+
+    #[test]
     fn recupera_cauda_nao_indexada_apos_interrupcao_de_escrita() {
         let directory = tempdir().expect("diretorio temporario");
         let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
