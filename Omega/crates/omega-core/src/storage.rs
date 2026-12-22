@@ -342,6 +342,20 @@ impl Storage {
         Ok(self.find_cas_block(account, identifier)?.is_some())
     }
 
+    /// Recupera o payload cifrado a partir do identificador CAS da conta.
+    ///
+    /// # Errors
+    ///
+    /// Retorna NotFound quando o CAS nao existe no namespace da conta.
+    pub fn get_by_cas(
+        &self,
+        account: &AccountId,
+        identifier: &[u8; 32],
+    ) -> Result<Vec<u8>, StorageError> {
+        let block_id = self.find_cas_block(account, identifier)?.ok_or(StorageError::NotFound)?;
+        self.get(account, block_id)
+    }
+
     /// Consulta somente a probabilidade de existencia de um identificador CAS.
     ///
     /// Um resultado positivo exige confirmacao posterior por contains_cas.
