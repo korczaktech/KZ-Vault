@@ -2839,6 +2839,21 @@ mod tests {
                 .unwrap()
                 .contains(&("conta-teste".to_owned(), cas))
         );
+
+        let ausente = build_router(state)
+            .oneshot(signed_request(
+                "POST",
+                "/api/v1/leases",
+                serde_json::to_vec(&serde_json::json!({
+                    "cas_ids":["f".repeat(64)],
+                    "ttl_seconds":300
+                }))
+                .unwrap(),
+                "application/json",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(ausente.status(), StatusCode::CONFLICT);
     }
 
     #[test]
