@@ -883,10 +883,9 @@ fn rebuild_index_from_packfiles(
             let block_bytes: [u8; 16] = header[10..26]
                 .try_into()
                 .map_err(|_| StorageError::Corrupt("BlockId invalido no packfile".to_owned()))?;
-            let payload_length =
-                u64::from_be_bytes(header[26..34].try_into().map_err(|_| {
-                    StorageError::Corrupt("comprimento invalido no packfile".to_owned())
-                })?);
+            let payload_length = u64::from_be_bytes(header[26..34].try_into().map_err(|_| {
+                StorageError::Corrupt("comprimento invalido no packfile".to_owned())
+            })?);
             let mut checksum = [0_u8; 32];
             checksum.copy_from_slice(&header[34..66]);
 
@@ -914,8 +913,9 @@ fn rebuild_index_from_packfiles(
                 .map_err(|_| StorageError::Corrupt("conta invalida no packfile".to_owned()))?;
             let account = AccountId::new(account_text.to_owned())
                 .map_err(|error| StorageError::Corrupt(error.to_owned()))?;
-            let payload_size = usize::try_from(payload_length)
-                .map_err(|_| StorageError::Corrupt("payload excede memoria disponivel".to_owned()))?;
+            let payload_size = usize::try_from(payload_length).map_err(|_| {
+                StorageError::Corrupt("payload excede memoria disponivel".to_owned())
+            })?;
             let mut payload = vec![0_u8; payload_size];
             file.read_exact(&mut payload)?;
             if blake3::hash(&payload).as_bytes() != &checksum {
@@ -1355,9 +1355,7 @@ mod tests {
             let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
             storage.put_encrypted_payload(&account, &encrypted).unwrap();
             storage.flush().unwrap();
-            let pack = directory
-                .path()
-                .join("packs/pack-0000000000000001.pack");
+            let pack = directory.path().join("packs/pack-0000000000000001.pack");
             tamanho_segmento = fs::metadata(pack).unwrap().len();
         }
 
@@ -1413,9 +1411,7 @@ mod tests {
             storage.put_encrypted_payload(&account, &encrypted).unwrap();
         }
 
-        let pack_path = directory
-            .path()
-            .join("packs/pack-0000000000000001.pack");
+        let pack_path = directory.path().join("packs/pack-0000000000000001.pack");
         let tamanho_valido = fs::metadata(&pack_path).unwrap().len();
         let mut pack = OpenOptions::new().append(true).open(&pack_path).unwrap();
         pack.write_all(b"OMGP").unwrap();
