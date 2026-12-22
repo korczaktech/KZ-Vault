@@ -2,25 +2,47 @@
 
 Motor de armazenamento distribuido da Korczak Technologies.
 
-O Omega e implementado em Rust. Esta pasta contem o motor, o servidor, a fronteira do cliente WASM e a documentacao tecnica.
+O Omega e implementado em Rust. Esta pasta contem o motor, o servidor HTTP, a fronteira do cliente WASM e a documentacao tecnica.
 
-## Estado
+## Estado do roadmap
 
-- Fase 0: fundacao estrutural concluida e validada.
-- Fase 1: 100% concluida (20% do motor funcional); Packfiles append-only, rotacao validada por limite real, segmentos imutaveis apos reinicializacao, indice redb, persistencia, leitura e validacao de integridade.
-- Fase 2: 100% concluida (40% acumulado); BLAKE3 keyed por conta, ChaCha20-Poly1305 no cliente WASM, persistencia exclusiva de payload cifrado, CAS isolado com probe exato, FastCDC incremental com buffer limitado e Bloom Filter v2 persistente com fingerprint e migracao.
-- Fases 3 a 5: ainda nao implementadas.
+- Fase 0: fundacao estrutural concluida.
+- Fase 1: 100% concluida (20% funcional acumulado): Packfiles append-only, rotacao, segmentos, indice redb, persistencia, leitura e integridade.
+- Fase 2: 100% concluida (40% acumulado): derivacao BLAKE3 keyed, ChaCha20-Poly1305, CAS isolado por conta, FastCDC incremental e Bloom Filter v2 persistente.
+- Fase 3: 100% concluida (60% acumulado): API HTTP de chunks, consulta CAS, manifestos, validacao de chunks ausentes com HTTP 409, commit idempotente, outbox duravel, callbacks assincronos com retry/backoff, notificacao do cliente e integracao autenticada com Alpha Core.
+- Fase 4: nao iniciada.
+- Fase 5: nao iniciada.
 
 ## Estrutura
 
-- `crates/omega-core`: tipos, packfiles, indice persistente e API local de armazenamento.
-- `crates/omega-server`: processo do servico.
-- `crates/omega-wasm`: fronteira do cliente WebAssembly.
-- `docs/`: arquitetura, contratos e roadmap.
+- `crates/omega-core`: tipos, Packfiles, indice persistente, CAS, criptografia e chunking.
+- `crates/omega-server`: API HTTP, autenticacao, manifestos, commits e callbacks.
+- `crates/omega-wasm`: criptografia, chunking incremental e assinatura Ed25519 de requisicoes do navegador.
+- `docs/`: arquitetura, protocolo HTTP, contratos e roadmap.
 
-## Desenvolvimento
+## Integracao Alpha Core
 
-Requisitos: Rust 1.88 ou superior e o target `wasm32-unknown-unknown` para validar o cliente WASM.
+O Omega valida localmente a assinatura Ed25519 do cliente e consulta o endpoint de introspeccao do Alpha Core para validar JWT, permissao, versao, chave e revogacao. O segredo HS256 permanece somente no Alpha Core. A resposta de introspeccao e armazenada em cache por ate 30 segundos.
+
+O callback de commit usa uma identidade de servico exclusiva, outbox persistente e chave de idempotencia estavel. Falhas temporarias usam backoff exponencial; erros HTTP 4xx permanentes bloqueiam a entrega ate uma notificacao explicita reativar a tentativa.
+
+O cliente WASM expoe `assinar_requisicao`, que produz os cabecalhos HTTP assinados para `fetch`. A semente Ed25519 do cliente nao e enviada ao servidor.
+
+## Configuracao de runtime
+
+- `OMEGA_DATA_DIR`: diretorio persistente de dados.
+- `OMEGA_PUBLIC_KEYS_JSON`: chaves publicas dos clientes, agrupadas por aplicativo e identificador.
+- `ALPHA_CORE_TOKEN`: JWT de servico emitido pelo Alpha Core.
+- `ALPHA_CORE_KEY_ID`: identificador da chave publica do servico cadastrada no Alpha Core.
+- `ALPHA_CORE_SIGNING_SEED_BASE64`: semente privada Ed25519 exclusiva do servico Omega.
+- `ALPHA_CORE_COMMIT_URL`: endpoint de callback de commits; possui padrao.
+- `ALPHA_CORE_INTROSPECTION_URL`: endpoint de introspeccao; possui padrao.
+
+O token de servico e emitido por `POST /api/v1/privado/armazenamento/servico/token`, apos cadastrar a chave publica e a versao Vault em `configuracao_sistema` no MongoDB do Alpha Core e reiniciar o Alpha Core. O token expira em 30 dias. A semente privada fica somente no ambiente do Omega.
+
+## Validacao
+
+Requisitos: Rust 1.88 ou superior e o target `wasm32-unknown-unknown`.
 
 ```sh
 cargo fmt --all --check
@@ -29,4 +51,8 @@ cargo test --workspace
 cargo check -p omega-wasm --target wasm32-unknown-unknown
 ```
 
-O armazenamento de producao recebe somente payloads ja cifrados e nao recebe a chave mestra nem o plaintext. O motor local ainda nao expoe endpoints HTTP; o protocolo pertence a Fase 3.
+Ultima validacao da Fase 3:
+- Omega CI: 66 testes aprovados, Clippy e verificacao WASM aprovados. [GitHub Actions](https://github.com/korczaktech/KZ-Vault/actions/runs/51027882948)
+- Alpha Core CI: 62 testes aprovados, 4 ignorados, Clippy e build release aprovados. [GitHub Actions](https://github.com/korczaktech/Alpha-Core/actions/runs/51025288256)
+
+Detalhes do protocolo, endpoints, cabecalhos e provisionamento estao em `docs/PROTOCOLO-HTTP.md` e `docs/CONTRATOS-ALPHA-CORE.md`.
