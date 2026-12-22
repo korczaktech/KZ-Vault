@@ -100,6 +100,30 @@ impl SegmentManager {
         Ok((segment.id, offset))
     }
 
+    pub(crate) fn active_segment_id(&self) -> Option<u64> {
+        self.active.as_ref().map(|segment| segment.id)
+    }
+
+    pub(crate) fn remove_unreferenced(&self, referenced: &std::collections::HashSet<u64>) -> io::Result<usize> {
+        let mut removed = 0;
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if let Some(id) = segment_id(&entry.path()) {
+                if !referenced.contains(&id) {
+                    fs::remove_file(entry.path())?;
+                    removed += 1;
+                }
+            }
+        }
+        if removed > 0 {
+            File::open(&self.directory)?.sync_all()?;
+        }
+        Ok(removed)
+    }
+
     pub(crate) fn count(&self) -> io::Result<usize> {
         let mut count = 0;
         for entry in fs::read_dir(&self.directory)? {
