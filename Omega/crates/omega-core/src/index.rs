@@ -20,6 +20,8 @@ pub(crate) struct IndexEntry {
     pub(crate) checksum: [u8; 32],
 }
 
+pub(crate) type CasIndexEntry = (Vec<u8>, [u8; 16]);
+
 pub(crate) struct PersistentIndex {
     database: Database,
 }
@@ -220,7 +222,7 @@ impl PersistentIndex {
         Ok(entries)
     }
 
-    pub(crate) fn cas_entries(&self) -> Result<Vec<(Vec<u8>, [u8; 16])>, StorageError> {
+    pub(crate) fn cas_entries(&self) -> Result<Vec<CasIndexEntry>, StorageError> {
         let transaction = self
             .database
             .begin_read()
