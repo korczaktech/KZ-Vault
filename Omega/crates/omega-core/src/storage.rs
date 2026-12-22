@@ -1,10 +1,10 @@
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::bloom::BloomFilter;
-use crate::chunking::{ChunkingConfig, split_content};
+use crate::chunking::{ChunkingConfig, stream_content};
 use crate::crypto::{AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypt_chunk};
 use crate::index::{IndexEntry, PersistentIndex};
 use crate::packfile::{RECORD_HEADER_SIZE, RECORD_MAGIC, RECORD_VERSION, SegmentManager};
@@ -120,7 +120,12 @@ impl Storage {
         let index = PersistentIndex::open(&root.join("index.redb"))?;
         let bloom_path = root.join("bloom.bin");
         let cas_count = index.cas_count()?;
-        let (bloom, rebuilt) = match BloomFilter::load(&bloom_path, cas_count)? {
+        let cas_fingerprint = index.cas_fingerprint()?;
+        let (bloom, rebuilt) = match BloomFilter::load(
+            &bloom_path,
+            cas_count,
+            &cas_fingerprint,
+        )? {
             Some(filter) => (filter, false),
             None => (BloomFilter::from_keys(&index.cas_keys()?), true),
         };
@@ -209,7 +214,7 @@ impl Storage {
         Ok(block_id)
     }
 
-    /// Divide um arquivo com FastCDC e persiste apenas os chunks ainda ausentes.
+    /// Divide um arquivo usando FastCDC de streaming e persiste chunks ausentes.
     ///
     /// A identidade CAS faz com que edicoes locais reutilizem chunks inalterados.
     ///
@@ -223,14 +228,36 @@ impl Storage {
         content: &[u8],
         chunking: ChunkingConfig,
     ) -> Result<Vec<ChunkReference>, StorageError> {
-        let chunks =
-            split_content(content, chunking).map_err(StorageError::InvalidConfiguration)?;
-        let mut references = Vec::with_capacity(chunks.len());
-        for chunk in chunks {
-            let length = chunk.bytes.len();
-            let block_id = self.put_encrypted_chunk(account, master_key, &chunk.bytes)?;
+        self.put_reader(account, master_key, Cursor::new(content), chunking)
+    }
+
+    /// Processa um leitor em fluxo, mantendo em memoria somente o chunk atual.
+    ///
+    /// Cada chunk e cifrado, deduplicado e persistido antes da leitura do proximo.
+    /// O retorno contem metadados, nao o conteudo integral do arquivo.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro para limites invalidos, falhas de leitura, criptografia ou disco.
+    pub fn put_reader<R: Read>(
+        &self,
+        account: &AccountId,
+        master_key: &AccountMasterKey,
+        reader: R,
+        chunking: ChunkingConfig,
+    ) -> Result<Vec<ChunkReference>, StorageError> {
+        let chunker =
+            stream_content(reader, chunking).map_err(StorageError::InvalidConfiguration)?;
+        let mut references = Vec::new();
+        for result in chunker {
+            let chunk = result
+                .map_err(|error| StorageError::Io(io::Error::other(error.to_string())))?;
+            let offset = usize::try_from(chunk.offset)
+                .map_err(|_| StorageError::InvalidConfiguration("offset do chunk excede usize"))?;
+            let length = chunk.length;
+            let block_id = self.put_encrypted_chunk(account, master_key, &chunk.data)?;
             references.push(ChunkReference {
-                offset: chunk.offset,
+                offset,
                 length,
                 block_id,
             });
