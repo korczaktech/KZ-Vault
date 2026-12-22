@@ -2,7 +2,7 @@
 
 ## Endpoints
 
-Todas as rotas abaixo, exceto `GET /health`, exigem JWT HS256 emitido pelo Alpha Core e assinatura Ed25519 no formato `ALPHA-CORE-REQUEST-V1`.
+Todas as rotas abaixo, exceto `GET /health`, exigem JWT HS256 emitido pelo Alpha Core e assinatura Ed25519 no formato `ALPHA-CORE-REQUEST-V1`. O Omega valida a assinatura localmente e consulta `POST /api/v1/gateway/introspect` no Alpha Core para validar o JWT, permissoes, versao, chave e revogacao. O resultado e armazenado em cache por no maximo 30 segundos; uma indisponibilidade do Alpha Core interrompe a autenticacao com HTTP 503.
 
 | Metodo | Rota | Funcao |
 |---|---|---|
@@ -26,7 +26,7 @@ O cliente envia os cabecalhos:
 - `x-versao-assinatura: 1`
 - `x-assinatura` (Ed25519 em Base64)
 
-A canonizacao e identica a do Alpha Core: metodo, path e query, aplicativo, versao, identificador da chave, data, nonce, SHA-256 do token e SHA-256 do corpo, separados por LF e precedidos por `ALPHA-CORE-REQUEST-V1`. O Omega verifica a assinatura com a chave publica cadastrada para o aplicativo e valida emissor, audiencia e expiracao do JWT. Nonces repetidos sao recusados durante a vida do processo.
+A canonizacao e identica a do Alpha Core: metodo, path e query, aplicativo, versao, identificador da chave, data, nonce, SHA-256 do token e SHA-256 do corpo, separados por LF e precedidos por `ALPHA-CORE-REQUEST-V1`. O Omega verifica a assinatura com a chave publica cadastrada para o aplicativo. O Alpha Core verifica emissor, audiencia, expiracao, versao permitida, chave cadastrada e revogacao do JWT. Nonces repetidos sao recusados durante a vida do processo.
 
 A permissao aceita e `omega:acessar`, `vault:acessar`, `gateway:acessar` ou `admin:*`. A identidade da conta vem exclusivamente do claim `sub`; o cliente nao escolhe o namespace CAS por cabecalho.
 
@@ -104,10 +104,10 @@ Falhas de rede, HTTP 429 e respostas 5xx sao repetidas com backoff exponencial d
 
 Variaveis obrigatorias:
 
-- `OMEGA_JWT_SECRET`: mesmo segredo HS256 usado pelo Alpha Core para validar os JWTs.
 - `OMEGA_PUBLIC_KEYS_JSON`: objeto JSON no formato `{"vault":{"identificador-chave":"chave-publica-ed25519-base64"}}`.
 - `ALPHA_CORE_COMMIT_URL`: `https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/commits`.
-- `ALPHA_CORE_TOKEN`: JWT de servico emitido pelo Alpha Core para a aplicacao `vault`, com `gateway:acessar` e `omega:commit:all`.
+- `ALPHA_CORE_TOKEN`: JWT de servico emitido pelo Alpha Core para a aplicacao `vault`, com `gateway:acessar`, `omega:commit:all` e `omega:auth:validate`.
+- `ALPHA_CORE_INTROSPECTION_URL` (padrao `https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect`).
 - `ALPHA_CORE_KEY_ID`: identificador da chave publica correspondente a semente privada do servico.
 - `ALPHA_CORE_SIGNING_SEED_BASE64`: semente Ed25519 de 32 bytes, Base64, cuja chave publica esteja registrada no Alpha Core.
 
@@ -115,9 +115,18 @@ Variaveis opcionais:
 
 - `OMEGA_BIND` (padrao `0.0.0.0:10000`)
 - `OMEGA_DATA_DIR` (padrao `./omega-data`; deve apontar para armazenamento persistente)
-- `OMEGA_JWT_ISSUER` (padrao `korczaktech`)
-- `OMEGA_JWT_AUDIENCE` (padrao `alpha-core`)
 - `ALPHA_CORE_APPLICATION` (padrao `vault`)
 - `ALPHA_CORE_VERSION` (padrao `1.0.0`)
 
 Nunca coloque a chave mestra da conta no servidor. Ela permanece no cliente WASM.
+
+
+## Provisionamento da identidade de servico
+
+1. Gere uma chave Ed25519 exclusiva para o servico Omega. Guarde a semente privada em `ALPHA_CORE_SIGNING_SEED_BASE64`.
+2. Cadastre a chave publica Base64 e a versao Vault em `configuracao_sistema` no banco MongoDB do Alpha Core, no documento `_id: "principal"`, nos campos `chaves_aplicativos.vault` e `versoes_aplicativos.vault`.
+3. Reinicie o Alpha Core para carregar a configuracao central.
+4. Com a sessao de fundador, chame `POST /api/v1/privado/armazenamento/servico/token` com `{"identificador_chave":"omega-server-01","versao_aplicativo":"1.0.0"}`. A rota exige `identidade:gerenciar` e confirma o fundador no MongoDB.
+5. Copie o campo `token` da resposta para `ALPHA_CORE_TOKEN` no ambiente do Omega. O JWT expira em 30 dias e pode ser reemitido pela mesma rota.
+
+O token de servico e privilegiado: `omega:commit:all` permite registrar metadados de qualquer conta. Nao reutilize essa chave para clientes. A semente privada permanece exclusivamente no ambiente do Omega; somente a chave publica fica no MongoDB do Alpha Core.
