@@ -398,7 +398,7 @@ fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 async fn authenticate(
-    State(state): State<AppState>,
+    Extension(state): Extension<AppState>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
@@ -1337,7 +1337,8 @@ fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/manifests/commit", post(commit_manifest))
         .route("/api/v1/commits/{key}/notify", post(notify_commit))
-        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
+        .route_layer(middleware::from_fn(authenticate))
+        .layer(Extension(state.clone()))
         .with_state(state.clone());
     Router::new()
         .route(
