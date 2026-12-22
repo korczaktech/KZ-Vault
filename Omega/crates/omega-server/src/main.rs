@@ -545,7 +545,41 @@ impl LeaseStore {
         Ok(destination)
     }
 
+    fn reconciliar_quarentena(&self) -> Result<(), String> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "trava de leases indisponivel".to_owned())?;
+        let agora = std::time::SystemTime::now();
+        let mut removidos = false;
+        for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            if entry.path().extension().and_then(|extension| extension.to_str()) != Some("corrupt") {
+                continue;
+            }
+            let modified = entry.metadata()
+                .and_then(|metadata| metadata.modified())
+                .map_err(|error| format!("nao foi possivel verificar idade da lease em quarentena: {error}"))?;
+            if !quarentena_expirada(modified, agora) {
+                return Err(format!(
+                    "lease corrompida em quarentena ainda esta dentro da janela conservadora de 3600 segundos: {}; GC bloqueado",
+                    entry.path().display()
+                ));
+            }
+            fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
+            removidos = true;
+        }
+        if removidos {
+            File::open(&self.root)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|error| error.to_string())?;
+            tracing::warn!("quarentenas de leases expiradas removidas apos janela conservadora");
+        }
+        Ok(())
+    }
+
     fn active_pairs(&self) -> Result<HashSet<(String, String)>, String> {
+        self.reconciliar_quarentena()?;
         let _guard = self
             .lock
             .lock()
@@ -646,6 +680,12 @@ async fn sweep_expired_leases(state: AppState) {
             }
         }
     }
+}
+
+fn quarentena_expirada(modificada: std::time::SystemTime, agora: std::time::SystemTime) -> bool {
+    agora
+        .duration_since(modificada)
+        .is_ok_and(|idade| idade >= std::time::Duration::from_secs(3600))
 }
 
 fn unix_now() -> u64 {
@@ -3367,6 +3407,16 @@ mod tests {
         assert!(!corrupt.exists());
         assert!(directory.path().join("lease-corrompida.corrupt").exists());
         assert_eq!(store.remove_expired().unwrap(), 0);
+    }
+
+    #[test]
+    fn janela_de_quarentena_e_deterministica() {
+        let agora = std::time::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
+        let recente = agora - std::time::Duration::from_secs(3_599);
+        let expirada = agora - std::time::Duration::from_secs(3_600);
+
+        assert!(!quarentena_expirada(recente, agora));
+        assert!(quarentena_expirada(expirada, agora));
     }
 
     #[test]
