@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
 
@@ -227,6 +227,14 @@ impl PersistentIndex {
             entries.push((key.value().to_vec(), block_id));
         }
         Ok(entries)
+    }
+
+    pub(crate) fn segment_ranges(&self) -> Result<HashMap<u64, Vec<(u64, u64)>>, StorageError> {
+        let mut ranges: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
+        for (_, entry) in self.block_entries()? {
+            ranges.entry(entry.segment_id).or_default().push((entry.offset, entry.record_len));
+        }
+        Ok(ranges)
     }
 
     pub(crate) fn segment_ids(&self) -> Result<HashSet<u64>, StorageError> {
