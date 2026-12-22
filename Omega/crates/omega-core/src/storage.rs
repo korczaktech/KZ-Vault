@@ -1268,8 +1268,8 @@ mod tests {
         {
             let storage = Storage::open(directory.path(), StorageConfig::default())
                 .expect("armazenamento aberto");
-            let encrypted = encrypt_chunk(&account(), &master, b"migracao bloom")
-                .expect("chunk cifrado");
+            let encrypted =
+                encrypt_chunk(&account(), &master, b"migracao bloom").expect("chunk cifrado");
             identifier =
                 crate::crypto::encrypted_content_id(&encrypted).expect("identificador CAS");
             storage
@@ -1285,7 +1285,11 @@ mod tests {
 
         let reopened = Storage::open(directory.path(), StorageConfig::default())
             .expect("Bloom legado reconstruido");
-        assert!(reopened.contains_cas(&account(), &identifier).expect("CAS encontrado"));
+        assert!(
+            reopened
+                .contains_cas(&account(), &identifier)
+                .expect("CAS encontrado")
+        );
         assert_eq!(fs::read(bloom_path).expect("Bloom atualizado")[4], 2);
     }
 
