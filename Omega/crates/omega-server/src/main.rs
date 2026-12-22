@@ -265,7 +265,10 @@ impl CommitStore {
     }
 
     fn mark_blocked(&self, commit: &StoredCommit, message: String) -> Result<(), StoreError> {
-        let _guard = self.lock.lock().map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
         let path = self.path_for(&commit.account, &commit.idempotency_key);
         let mut current: StoredCommit = read_json(&path)?;
         current.callback_blocked = true;
@@ -274,7 +277,10 @@ impl CommitStore {
     }
 
     fn reset_blocked(&self, account: &str, key: &str) -> Result<Option<StoredCommit>, StoreError> {
-        let _guard = self.lock.lock().map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
         let path = self.path_for(account, key);
         if !path.exists() {
             return Ok(None);
@@ -974,7 +980,8 @@ fn storage_error(error: StorageError) -> Response {
 }
 
 fn schedule_delivery(state: AppState, commit: StoredCommit) {
-    if commit.callback_delivered || commit.callback_blocked || state.config.callback_url.is_empty() {
+    if commit.callback_delivered || commit.callback_blocked || state.config.callback_url.is_empty()
+    {
         return;
     }
     let key = format!("{}:{}", commit.account, commit.idempotency_key);
@@ -1066,18 +1073,29 @@ async fn deliver_commit(state: AppState, commit: StoredCommit) {
                 }
                 return;
             }
-            Ok(response) if response.status().is_client_error()
-                && !matches!(response.status(), StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_EARLY | StatusCode::TOO_MANY_REQUESTS) =>
+            Ok(response)
+                if response.status().is_client_error()
+                    && !matches!(
+                        response.status(),
+                        StatusCode::REQUEST_TIMEOUT
+                            | StatusCode::TOO_EARLY
+                            | StatusCode::TOO_MANY_REQUESTS
+                    ) =>
             {
                 let message = format!("Alpha Core recusou o callback com {}", response.status());
                 if let Err(error) = state.commits.mark_blocked(&commit, message.clone()) {
                     eprintln!("Omega: nao foi possivel bloquear callback: {error:?}");
                 }
-                eprintln!("Omega: callback bloqueado; notificacao explicita pode reativar: {message}");
+                eprintln!(
+                    "Omega: callback bloqueado; notificacao explicita pode reativar: {message}"
+                );
                 return;
             }
             Ok(response) => {
-                eprintln!("Omega: callback ainda nao confirmado: {}", response.status());
+                eprintln!(
+                    "Omega: callback ainda nao confirmado: {}",
+                    response.status()
+                );
             }
             Err(error) => {
                 eprintln!("Omega: falha de callback: {error}");
