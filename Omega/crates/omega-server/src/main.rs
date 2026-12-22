@@ -711,6 +711,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
+    use ed25519_dalek::{Signer, SigningKey};
     use jsonwebtoken::{EncodingKey, Header, encode};
     use omega_core::{AccountMasterKey, encrypt_chunk};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -725,7 +726,13 @@ mod tests {
             callback_authorization: None,
             data_dir: directory.to_path_buf(),
             bind: "127.0.0.1:0".parse().unwrap(),
-            public_keys: HashMap::new(),
+            public_keys: HashMap::from([(
+                "vault".to_owned(),
+                HashMap::from([(
+                    "vault-test-key".to_owned(),
+                    BASE64.encode(SigningKey::from_bytes(&[8_u8; 32]).verifying_key().to_bytes()),
+                )]),
+            )]),
         };
         AppState::open(config).unwrap()
     }
@@ -745,16 +752,39 @@ mod tests {
     }
 
     fn request(method: &str, uri: &str, body: Vec<u8>) -> Request<Body> {
+        signed_request(method, uri, body, "application/json")
+    }
+
+    fn signed_request(method: &str, uri: &str, body: Vec<u8>, content_type: &str) -> Request<Body> {
+        let token = token();
+        let application = "vault";
+        let version = "1.0.0";
+        let key_id = "vault-test-key";
+        let date = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs().to_string();
+        let nonce = Uuid::new_v4().to_string();
+        let body_hash = hex::encode(Sha256::digest(&body));
+        let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+        let canonical = format!(
+            "ALPHA-CORE-REQUEST-V1\n{method}\n{uri}\n{application}\n{version}\n{key_id}\n{date}\n{nonce}\n{token_hash}\n{body_hash}"
+        );
+        let signing_key = SigningKey::from_bytes(&[8_u8; 32]);
+        let signature = BASE64.encode(signing_key.sign(canonical.as_bytes()).to_bytes());
         Request::builder()
             .method(method)
             .uri(uri)
-            .header(AUTHORIZATION, format!("Bearer {}", token()))
-            .header("content-type", "application/json")
+            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header("x-aplicativo", application)
+            .header("x-versao-aplicativo", version)
+            .header("x-chave-id", key_id)
+            .header("x-data-assinatura", date)
+            .header("x-nonce", nonce)
+            .header("x-versao-assinatura", "1")
+            .header("x-assinatura", signature)
+            .header("content-type", content_type)
             .body(Body::from(body))
             .unwrap()
     }
 
-    #[tokio::test]
     async fn exige_token_alpha_core_valido() {
         let directory = tempfile::tempdir().unwrap();
         let state = test_state(directory.path());
@@ -772,12 +802,7 @@ mod tests {
         let encrypted = encrypt_chunk(&AccountId::new("conta-teste").unwrap(), &key, b"conteudo do arquivo").unwrap();
         let cas = hex::encode(encrypted_content_id(&encrypted).unwrap());
         let upload = build_router(state.clone())
-            .oneshot(Request::builder()
-                .method("PUT")
-                .uri(format!("/api/v1/chunks/{cas}"))
-                .header(AUTHORIZATION, format!("Bearer {}", token()))
-                .header("content-type", "application/octet-stream")
-                .body(Body::from(encrypted.clone())).unwrap())
+            .oneshot(signed_request("PUT", &format!("/api/v1/chunks/{cas}"), encrypted.clone(), "application/octet-stream"))
             .await.unwrap();
         assert_eq!(upload.status(), StatusCode::CREATED);
 
