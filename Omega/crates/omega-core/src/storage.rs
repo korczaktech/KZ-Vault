@@ -828,20 +828,25 @@ fn rebuild_index_from_packfiles(
     index: &PersistentIndex,
     max_block_size: u64,
 ) -> Result<usize, StorageError> {
-    let mut paths = fs::read_dir(directory)?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.strip_prefix("pack-")
-                        .and_then(|value| value.strip_suffix(".pack"))
-                        .is_some_and(|id| u64::from_str_radix(id, 16).is_ok())
-                })
-        })
-        .collect::<Vec<_>>();
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let is_segment = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.strip_prefix("pack-")
+                    .and_then(|value| value.strip_suffix(".pack"))
+                    .is_some_and(|id| u64::from_str_radix(id, 16).is_ok())
+            });
+        if is_segment {
+            paths.push(path);
+        }
+    }
     paths.sort();
 
     let mut recovered = 0;
