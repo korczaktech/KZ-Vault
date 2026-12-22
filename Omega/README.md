@@ -20,7 +20,7 @@ O Omega e implementado em Rust. Esta pasta contem o motor, o servidor, a frontei
 
 ## Desenvolvimento
 
-Requisitos: Rust 1.85 ou superior e o target `wasm32-unknown-unknown` para validar o cliente WASM.
+Requisitos: Rust 1.88 ou superior e o target `wasm32-unknown-unknown` para validar o cliente WASM.
 
 ```sh
 cargo fmt --all --check
