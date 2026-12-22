@@ -10,6 +10,10 @@ pub struct AccountId(String);
 
 impl AccountId {
     /// Cria um identificador de conta a partir de uma string nao vazia.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro quando o identificador contem apenas espacos em branco.
     pub fn new(value: impl Into<String>) -> Result<Self, &'static str> {
         let value = value.into();
 
@@ -21,6 +25,7 @@ impl AccountId {
     }
 
     /// Retorna o valor textual do identificador.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
