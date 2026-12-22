@@ -73,7 +73,9 @@ impl AppConfig {
             .parse::<u64>()
             .map_err(|_| "OMEGA_UPLOAD_LEASE_TTL_SECS deve ser um inteiro".to_owned())?;
         if !(30..=3600).contains(&upload_lease_ttl_secs) {
-            return Err("OMEGA_UPLOAD_LEASE_TTL_SECS deve estar entre 30 e 3600 segundos".to_owned());
+            return Err(
+                "OMEGA_UPLOAD_LEASE_TTL_SECS deve estar entre 30 e 3600 segundos".to_owned(),
+            );
         }
         if (!callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1"))
             || (!introspection_url.starts_with("https://")
@@ -2713,6 +2715,144 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn upload_durante_verificacao_gc_aguarda_e_commit_preserva_chunk() {
+        use tokio::sync::Barrier;
+
+        let directory = tempfile::tempdir().unwrap();
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::new([7_u8; 32]);
+        let encrypted = encrypt_chunk(&account, &master_key, b"corrida upload gc commit").unwrap();
+        let cas_id = encrypted_content_id(&encrypted).unwrap();
+        let cas_hex = hex::encode(cas_id);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let verificacao_iniciada = Arc::new(Barrier::new(2));
+        let liberar_verificacao = Arc::new(Barrier::new(2));
+        let iniciou = Arc::clone(&verificacao_iniciada);
+        let liberar = Arc::clone(&liberar_verificacao);
+        let router = Router::new().route(
+            "/gc",
+            post(move || {
+                let iniciou = Arc::clone(&iniciou);
+                let liberar = Arc::clone(&liberar);
+                async move {
+                    iniciou.wait().await;
+                    liberar.wait().await;
+                    Json(serde_json::json!({
+                        "account_id": "conta-teste",
+                        "referenced_cas_ids": []
+                    }))
+                }
+            }),
+        );
+        let servidor = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let state = test_state_with_callback_and_gc(
+            directory.path(),
+            String::new(),
+            format!("http://{address}/gc"),
+        );
+        state.storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        state.storage.seal_active_segment().unwrap();
+        let pack_path = directory
+            .path()
+            .join("storage/packs/pack-0000000000000001.pack");
+        let pack = std::fs::OpenOptions::new().write(true).open(&pack_path).unwrap();
+        pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH)).unwrap();
+
+        let identidade = AuthenticatedAccount {
+            account: "conta-teste".to_owned(),
+            application: "vault".to_owned(),
+            key_id: "vault-test-key".to_owned(),
+            permissions: vec!["omega:gc:run".to_owned()],
+        };
+        let gc_state = state.clone();
+        let gc_identidade = identidade.clone();
+        let gc = tokio::spawn(async move {
+            run_garbage_collection(
+                State(gc_state),
+                Extension(gc_identidade),
+                Json(GarbageCollectionRequest {
+                    minimum_age_seconds: Some(3600),
+                }),
+            )
+            .await
+        });
+
+        verificacao_iniciada.wait().await;
+        let upload_state = state.clone();
+        let upload_bytes = encrypted.clone();
+        let upload_cas = cas_hex.clone();
+        let upload = tokio::spawn(async move {
+            build_router(upload_state)
+                .oneshot(signed_request(
+                    "PUT",
+                    &format!("/api/v1/chunks/{upload_cas}"),
+                    upload_bytes,
+                    "application/octet-stream",
+                ))
+                .await
+                .unwrap()
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), async {
+                let _ = upload.is_finished();
+            })
+            .await
+            .is_ok()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(!upload.is_finished());
+
+        liberar_verificacao.wait().await;
+        let gc_response = gc.await.unwrap();
+        assert_eq!(gc_response.status(), StatusCode::OK);
+        let gc_body = to_bytes(gc_response.into_body(), 64 * 1024).await.unwrap();
+        let gc_json: serde_json::Value = serde_json::from_slice(&gc_body).unwrap();
+        assert_eq!(gc_json["segments_removed"], 1);
+
+        let upload_response = upload.await.unwrap();
+        assert_eq!(upload_response.status(), StatusCode::CREATED);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
+        assert!(
+            state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), cas_hex.clone()))
+        );
+
+        let manifesto = serde_json::json!({"manifest":{
+            "file_id":"arquivo-corrida",
+            "file_name":"corrida.bin",
+            "content_type":"application/octet-stream",
+            "size":24,
+            "chunks":[{"cas_id":cas_hex,"offset":0,"length":24}]
+        }});
+        let corpo = serde_json::to_vec(&manifesto).unwrap();
+        let mut primeira = request("POST", "/api/v1/manifests/commit", corpo.clone());
+        primeira.headers_mut().insert(
+            "idempotency-key",
+            HeaderValue::from_static("corrida-upload-gc-commit-0001"),
+        );
+        let primeira = build_router(state.clone()).oneshot(primeira).await.unwrap();
+        assert_eq!(primeira.status(), StatusCode::CREATED);
+        let mut repetida = request("POST", "/api/v1/manifests/commit", corpo);
+        repetida.headers_mut().insert(
+            "idempotency-key",
+            HeaderValue::from_static("corrida-upload-gc-commit-0001"),
+        );
+        let repetida = build_router(state.clone()).oneshot(repetida).await.unwrap();
+        assert_eq!(repetida.status(), StatusCode::OK);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
+
+        servidor.abort();
     }
 
     #[tokio::test]
