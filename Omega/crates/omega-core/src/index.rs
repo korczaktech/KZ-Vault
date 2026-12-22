@@ -274,7 +274,7 @@ impl PersistentIndex {
             .begin_write()
             .map_err(|error| StorageError::Index(error.to_string()))?;
         let mut removed_blocks = HashSet::new();
-        let mut removed_count = 0;
+        let removed_count;
         {
             let mut blocks = transaction
                 .open_table(BLOCKS)
