@@ -178,7 +178,8 @@ struct StoredCommit {
     manifest: FileManifest,
     created_at_unix: u64,
     callback_delivered: bool,
-}
+    callback_blocked: bool,
+    callback_error: Option<String>,
 
 struct CommitStore {
     root: PathBuf,
@@ -235,6 +236,8 @@ impl CommitStore {
             manifest,
             created_at_unix,
             callback_delivered: false,
+            callback_blocked: false,
+            callback_error: None,
         };
         write_json_atomic(&path, &commit)?;
         Ok((commit, true))
@@ -261,11 +264,33 @@ impl CommitStore {
                 continue;
             }
             let commit: StoredCommit = read_json(&entry.path())?;
-            if !commit.callback_delivered {
+            if !commit.callback_delivered && !commit.callback_blocked {
                 pending.push(commit);
             }
         }
         Ok(pending)
+    }
+
+    fn mark_blocked(&self, commit: &StoredCommit, message: String) -> Result<(), StoreError> {
+        let _guard = self.lock.lock().map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
+        let path = self.path_for(&commit.account, &commit.idempotency_key);
+        let mut current: StoredCommit = read_json(&path)?;
+        current.callback_blocked = true;
+        current.callback_error = Some(message);
+        write_json_atomic(&path, &current)
+    }
+
+    fn reset_blocked(&self, account: &str, key: &str) -> Result<Option<StoredCommit>, StoreError> {
+        let _guard = self.lock.lock().map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
+        let path = self.path_for(account, key);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let mut current: StoredCommit = read_json(&path)?;
+        current.callback_blocked = false;
+        current.callback_error = None;
+        write_json_atomic(&path, &current)?;
+        Ok(Some(current))
     }
 
     fn mark_delivered(&self, commit: &StoredCommit) -> Result<(), StoreError> {
@@ -756,6 +781,7 @@ struct CommitResponse {
     file_id: String,
     estado: &'static str,
     callback_pendente: bool,
+    callback_bloqueado: bool,
     repetido: bool,
 }
 
@@ -842,6 +868,7 @@ async fn commit_manifest(
         file_id: commit.manifest.file_id,
         estado: "persistido",
         callback_pendente: !commit.callback_delivered,
+        callback_bloqueado: commit.callback_blocked,
         repetido: !created,
     };
     (
@@ -860,7 +887,7 @@ async fn notify_commit(
     Extension(identity): Extension<AuthenticatedAccount>,
     RoutePath(key): RoutePath<String>,
 ) -> Response {
-    let commit = match state.commits.get(&identity.account, &key) {
+    let commit = match state.commits.reset_blocked(&identity.account, &key) {
         Ok(Some(commit)) => commit,
         Ok(None) => {
             return error_response(
@@ -921,6 +948,11 @@ fn validate_manifest(manifest: &FileManifest) -> Result<(), String> {
     }
     if expected_offset != manifest.size {
         return Err("soma dos chunks deve corresponder ao tamanho do arquivo".to_owned());
+    }
+    let canonical = serde_json::to_value(manifest).map_err(|error| error.to_string())?;
+    let serialized = serde_json::to_vec(&canonical).map_err(|error| error.to_string())?;
+    if serialized.len() > 4 * 1024 * 1024 {
+        return Err("manifesto excede o limite de 4 MiB aceito pelo Alpha Core".to_owned());
     }
     if manifest.size == 0 && !manifest.chunks.is_empty() {
         return Err("arquivo vazio nao pode conter chunks".to_owned());
@@ -1039,11 +1071,18 @@ async fn deliver_commit(state: AppState, commit: StoredCommit) {
                 }
                 return;
             }
+            Ok(response) if response.status().is_client_error()
+                && !matches!(response.status(), StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_EARLY | StatusCode::TOO_MANY_REQUESTS) =>
+            {
+                let message = format!("Alpha Core recusou o callback com {}", response.status());
+                if let Err(error) = state.commits.mark_blocked(&commit, message.clone()) {
+                    eprintln!("Omega: nao foi possivel bloquear callback: {error:?}");
+                }
+                eprintln!("Omega: callback bloqueado; notificacao explicita pode reativar: {message}");
+                return;
+            }
             Ok(response) => {
-                eprintln!(
-                    "Omega: callback ainda nao confirmado: {}",
-                    response.status()
-                );
+                eprintln!("Omega: callback ainda nao confirmado: {}", response.status());
             }
             Err(error) => {
                 eprintln!("Omega: falha de callback: {error}");
