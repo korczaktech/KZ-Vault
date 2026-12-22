@@ -1679,10 +1679,7 @@ mod tests {
         else {
             return StatusCode::BAD_REQUEST;
         };
-        let Some(nonce) = headers
-            .get("x-nonce")
-            .and_then(|value| value.to_str().ok())
-        else {
+        let Some(nonce) = headers.get("x-nonce").and_then(|value| value.to_str().ok()) else {
             return StatusCode::BAD_REQUEST;
         };
         let Some(signature) = headers
