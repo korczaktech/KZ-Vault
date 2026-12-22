@@ -52,7 +52,7 @@ cargo check -p omega-wasm --target wasm32-unknown-unknown
 ```
 
 Ultima validacao da Fase 3:
-- Omega CI: 66 testes aprovados, Clippy e verificacao WASM aprovados. [GitHub Actions](https://github.com/korczaktech/KZ-Vault/actions/runs/51027882948)
+- Omega CI: 67 testes aprovados, Clippy e verificacao WASM aprovados. [GitHub Actions](https://github.com/korczaktech/KZ-Vault/actions/runs/51028500519)
 - Alpha Core CI: 62 testes aprovados, 4 ignorados, Clippy e build release aprovados. [GitHub Actions](https://github.com/korczaktech/Alpha-Core/actions/runs/51025288256)
 
 Detalhes do protocolo, endpoints, cabecalhos e provisionamento estao em `docs/PROTOCOLO-HTTP.md` e `docs/CONTRATOS-ALPHA-CORE.md`.
