@@ -2084,6 +2084,113 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn callback_reenvia_apos_503_e_confirma_apos_200() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn responder(State(tentativas): State<Arc<AtomicUsize>>) -> StatusCode {
+            if tentativas.fetch_add(1, Ordering::SeqCst) == 0 {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::OK
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let tentativas = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new()
+            .route("/api/v1/armazenamento/commits", post(responder))
+            .with_state(tentativas.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let state = test_state_with_callback(
+            directory.path(),
+            format!("http://{address}/api/v1/armazenamento/commits"),
+        );
+        let manifest = FileManifest {
+            file_id: "arquivo-retry-real".to_owned(),
+            file_name: "retry.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        let (commit, created) = state
+            .commits
+            .persist("conta-teste", "chave-retry-http-0001", manifest)
+            .unwrap();
+        assert!(created);
+
+        deliver_commit(state.clone(), commit).await;
+
+        assert_eq!(tentativas.load(Ordering::SeqCst), 2);
+        assert!(state.commits.pending().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn notificacao_reativa_callback_e_dispara_entrega_http() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn responder(State(tentativas): State<Arc<AtomicUsize>>) -> StatusCode {
+            tentativas.fetch_add(1, Ordering::SeqCst);
+            StatusCode::OK
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let tentativas = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new()
+            .route("/api/v1/armazenamento/commits", post(responder))
+            .with_state(tentativas.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let state = test_state_with_callback(
+            directory.path(),
+            format!("http://{address}/api/v1/armazenamento/commits"),
+        );
+        let manifest = FileManifest {
+            file_id: "arquivo-notificacao".to_owned(),
+            file_name: "notificacao.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        let key = "chave-notificacao-http-01";
+        let (commit, _) = state.commits.persist("conta-teste", key, manifest).unwrap();
+        state.commits.mark_blocked(&commit, "HTTP 401".to_owned()).unwrap();
+        let identity = AuthenticatedAccount {
+            account: "conta-teste".to_owned(),
+            application: "vault".to_owned(),
+            key_id: "vault-test-key".to_owned(),
+            permissions: vec!["omega:acessar".to_owned()],
+        };
+
+        let response = notify_commit(
+            State(state.clone()),
+            Extension(identity),
+            RoutePath(key.to_owned()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if state.commits.pending().unwrap().is_empty() {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(tentativas.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
     #[test]
     fn manifesto_rejeita_comprimento_diferente_do_payload_cifrado() {
         assert!(validar_comprimento_chunk(100, 149).unwrap());
