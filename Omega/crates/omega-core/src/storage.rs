@@ -121,8 +121,7 @@ impl Storage {
         let bloom_path = root.join("bloom.bin");
         let cas_count = index.cas_count()?;
         let cas_fingerprint = index.cas_fingerprint()?;
-        let (bloom, rebuilt) =
-            match BloomFilter::load(&bloom_path, cas_count, &cas_fingerprint)? {
+        let (bloom, rebuilt) = match BloomFilter::load(&bloom_path, cas_count, &cas_fingerprint)? {
             Some(filter) => (filter, false),
             None => (BloomFilter::from_keys(&index.cas_keys()?), true),
         };
@@ -1084,11 +1083,7 @@ mod tests {
         let identifier = crate::crypto::content_id(&account(), &master, plaintext);
         let key = super::make_cas_key(&account(), &identifier);
 
-        storage
-            .bloom
-            .lock()
-            .expect("Bloom bloqueado")
-            .insert(&key);
+        storage.bloom.lock().expect("Bloom bloqueado").insert(&key);
 
         assert!(
             storage

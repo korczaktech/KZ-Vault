@@ -234,8 +234,8 @@ mod tests {
 
     #[test]
     fn sessao_rejeita_dados_apos_finalizacao() {
-        let mut session = SessaoChunking::new(8 * 1024, 16 * 1024, 32 * 1024)
-            .expect("sessao criada");
+        let mut session =
+            SessaoChunking::new(8 * 1024, 16 * 1024, 32 * 1024).expect("sessao criada");
         session.enviar(&[], true).expect("sessao finalizada");
         assert!(session.enviar(b"novo", false).is_err());
     }
