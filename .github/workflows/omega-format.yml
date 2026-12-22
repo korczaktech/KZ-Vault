@@ -21,7 +21,7 @@ jobs:
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/korczaktech/KZ-Vault.git"
           git fetch --depth=1 origin main
           git checkout -B main FETCH_HEAD
-      - uses: dtolnay/rust-toolchain@1.85.1
+      - uses: dtolnay/rust-toolchain@1.88.0
         with:
           components: rustfmt
       - name: Format Omega workspace
