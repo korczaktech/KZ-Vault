@@ -134,6 +134,24 @@ Todos os inteiros multibyte usam big-endian. O checksum cobre o payload persisti
 - A comunicacao autenticada e versionada com Alpha Core sera implementada na Fase 3.
 - Leases e verificacao de orfaos pertencem a Fase 4.
 
+## Fase 4 — Seguranca operacional e recuperacao
+
+### Leases
+
+Leases persistentes ficam em `OMEGA_DATA_DIR/leases`. Cada registro associa uma conta autenticada a um conjunto limitado de CAS e a um vencimento. A criacao e a liberacao sao sincronizadas com a entrada do GC por um mutex de processo; o registro atomico e sincronizado no disco. O lease e isolado por conta, tem TTL limitado e e recuperado/expirado na inicializacao. O GC nunca considera elegivel um CAS protegido por lease ativo.
+
+### Garbage Collection conservador
+
+O GC atua por segmento fechado e antigo, nao por exclusao de registro isolado. O inventario associa cada registro indexado ao segmento, conta e CAS. Registros sem CAS, segmentos ativos e dados recentes nunca sao elegiveis. O Omega envia CAS em lotes limitados ao Alpha Core, que consulta `commits_omega` por conta e pelos CAS referenciados nos manifestos. A falha ou resposta invalida do Alpha Core aborta a coleta inteira antes de qualquer exclusao.
+
+Um segmento so e elegivel quando todos os seus registros indexados possuem CAS, nenhum CAS esta protegido por lease e o Alpha Core confirma que nenhum manifesto logico o referencia. O Omega remove as entradas BLOCKS/CAS e recalcula o fingerprint na mesma transacao redb; depois remove o packfile e reconstrui o Bloom Filter. Esse criterio e intencionalmente conservador: segmentos mistos permanecem intactos ate que todos os seus blocos possam ser coletados juntos.
+
+### Recuperacao e integridade
+
+Na inicializacao, segmentos sem nenhuma referencia no indice sao removidos como residuos de operacoes interrompidas depois da atualizacao transacional do indice. Em seguida, cada registro indexado e lido integralmente, validando limites, cabecalho, conta, BlockId, tamanho e checksum BLAKE3; o mapeamento CAS tambem e verificado contra os blocos existentes e seu namespace. Corrupcao ou divergencia de dados referenciados interrompe a inicializacao (fail-closed), sem apagar dados potencialmente validos. O Bloom Filter e reconstruido a partir do redb se estiver ausente ou divergente.
+
+A exclusao de segmentos segue a ordem indice primeiro, arquivo depois. Um crash depois do commit redb e antes da remocao fisica deixa apenas um packfile sem referencias, que a proxima inicializacao elimina. Um crash antes do commit redb mantem o indice e os dados originais. O GC nunca apaga um segmento ativo.
+
 ## Itens fora das Fases 1 e 2
 
 API HTTP, manifestos, validacao de arquivos, `409 MissingChunks`, commit idempotente, callback Alpha Core, leases, GC, HTTP Range, zero-copy, Erasure Coding e redundancia multi-no pertencem as fases posteriores.
