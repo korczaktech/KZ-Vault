@@ -2628,6 +2628,31 @@ mod tests {
         assert_eq!(response.status(), StatusCode::ACCEPTED);
     }
 
+    #[test]
+    fn outbox_pendente_protege_chunks_ate_confirmacao_do_alpha_core() {
+        let directory = tempfile::tempdir().unwrap();
+        let commits = CommitStore::open(directory.path()).unwrap();
+        let manifest: FileManifest = serde_json::from_value(serde_json::json!({
+            "file_id":"arquivo-pendente",
+            "file_name":"pendente.bin",
+            "content_type":"application/octet-stream",
+            "size":7,
+            "chunks":[{
+                "cas_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "offset":0,
+                "length":7
+            }]
+        })).unwrap();
+        let (commit, created) = commits.persist("conta-pendente", "commit-pendente-0001", manifest).unwrap();
+        assert!(created);
+        let esperado = ("conta-pendente".to_owned(), "a".repeat(64));
+        assert!(commits.pending_references().unwrap().contains(&esperado));
+        commits.mark_blocked(&commit, "callback pendente".to_owned()).unwrap();
+        assert!(commits.pending_references().unwrap().contains(&esperado));
+        commits.mark_delivered(&commit).unwrap();
+        assert!(!commits.pending_references().unwrap().contains(&esperado));
+    }
+
     #[tokio::test]
     async fn lease_http_e_persistente_e_pode_ser_liberado() {
         let directory = tempfile::tempdir().unwrap();
