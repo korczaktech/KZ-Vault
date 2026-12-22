@@ -98,11 +98,7 @@ impl SessaoChunking {
     ///
     /// Cada fragmento de entrada deve ter no maximo tamanho_maximo bytes.
     /// Defina finalizar como true no ultimo fragmento para liberar o restante.
-    pub fn enviar(
-        &mut self,
-        dados: &[u8],
-        finalizar: bool,
-    ) -> Result<Vec<u32>, JsValue> {
+    pub fn enviar(&mut self, dados: &[u8], finalizar: bool) -> Result<Vec<u32>, JsValue> {
         if dados.len() > self.config.max_size {
             return Err(JsValue::from_str(
                 "fragmento de entrada excede tamanho_maximo",
@@ -127,7 +123,8 @@ impl SessaoChunking {
             if end > safe_end {
                 break;
             }
-            let offset = self.offset_base
+            let offset = self
+                .offset_base
                 .checked_add(chunk.offset as u64)
                 .ok_or_else(|| JsValue::from_str("offset do arquivo excedido"))?;
             limites.push(
@@ -143,7 +140,8 @@ impl SessaoChunking {
 
         if consumed > 0 {
             self.buffer.drain(..consumed);
-            self.offset_base = self.offset_base
+            self.offset_base = self
+                .offset_base
                 .checked_add(consumed as u64)
                 .ok_or_else(|| JsValue::from_str("offset do arquivo excedido"))?;
         }
@@ -179,12 +177,16 @@ mod tests {
             max_size: 64 * 1024,
         };
         let expected = split_content(&content, config).expect("chunking de referencia");
-        let mut session = SessaoChunking::new(8 * 1024, 32 * 1024, 64 * 1024)
-            .expect("sessao criada");
+        let mut session =
+            SessaoChunking::new(8 * 1024, 32 * 1024, 64 * 1024).expect("sessao criada");
         let mut actual = Vec::new();
 
         for fragment in content.chunks(16 * 1024) {
-            actual.extend(session.enviar(fragment, false).expect("fragmento processado"));
+            actual.extend(
+                session
+                    .enviar(fragment, false)
+                    .expect("fragmento processado"),
+            );
             assert!(session.buffer.len() <= 2 * config.max_size);
         }
         actual.extend(session.enviar(&[], true).expect("finalizacao"));
