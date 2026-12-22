@@ -1986,7 +1986,9 @@ mod tests {
         {
             let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
             let encrypted = encrypt_chunk(&account(), &master_key(), b"segmento coletado").unwrap();
-            storage.put_encrypted_payload(&account(), &encrypted).unwrap();
+            storage
+                .put_encrypted_payload(&account(), &encrypted)
+                .unwrap();
         }
         assert!(pack_path.exists());
 
