@@ -37,6 +37,7 @@ struct AppConfig {
     jwt_issuer: String,
     #[cfg(test)]
     jwt_audience: String,
+    #[allow(dead_code)]
     introspection_url: String,
     callback_url: String,
     callback_token: String,
@@ -777,6 +778,7 @@ async fn introspect_client_token(
     })
 }
 
+#[cfg(not(test))]
 fn assinatura_servico(
     config: &AppConfig,
     method: &str,
