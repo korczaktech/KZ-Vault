@@ -46,6 +46,20 @@ Este documento registra os contratos que Omega precisara consumir ou expor. Ele 
 - Correlacao por identificador de requisicao.
 - Nenhuma dependencia direta do Omega em colecoes MongoDB internas do Alpha Core.
 
-## Campos e codigos HTTP
+## Contrato implementado na Fase 3
 
-Os esquemas JSON, os campos de autenticacao, os limites de lote e os codigos completos de erro ainda precisam ser definidos em conjunto com a API real do Alpha Core antes da Fase 3. Nao inventar compatibilidade com endpoints que ainda nao foram confirmados.
+Omega envia commits para `POST /api/v1/armazenamento/commits` no Alpha Core. A rota passa pelo Gateway existente e exige JWT HS256, assinatura Ed25519 versao 1, nonce unico, versao de aplicativo permitida e permissao `gateway:acessar`. O handler tambem exige a permissao `omega:commit:all` e aplicativo `vault`.
+
+Corpo do callback:
+
+- `account_id`: sujeito da conta cujo manifesto foi confirmado no Omega.
+- `idempotency_key`: chave estavel do commit.
+- `manifest`: manifesto validado pelo Omega.
+- `manifest_hash`: BLAKE3 do manifesto serializado no Omega.
+- `created_at_unix`: instante de persistencia do commit.
+
+O Alpha Core grava em `commits_omega` com indice unico composto por `account_id` e `idempotency_key`. Repeticoes com o mesmo hash retornam sucesso idempotente; a mesma chave com hash divergente retorna HTTP 409. O endpoint nao recebe bytes dos chunks nem chaves de criptografia.
+
+A configuracao do Omega precisa conter um JWT de servico com `gateway:acessar` e `omega:commit:all`, mais uma chave privada Ed25519 cuja chave publica esteja registrada para o aplicativo `vault` no Alpha Core. A identidade de servico nao deve ser a chave privada de um usuario final.
+
+A especificacao HTTP completa, incluindo rotas, payloads, codigos e variaveis de ambiente, esta em [PROTOCOLO-HTTP.md](PROTOCOLO-HTTP.md).
