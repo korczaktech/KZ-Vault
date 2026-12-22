@@ -64,7 +64,8 @@ impl AppConfig {
                 "https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect".to_owned()
             });
         let gc_verify_url = std::env::var("ALPHA_CORE_GC_VERIFY_URL").unwrap_or_else(|_| {
-            "https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/gc/verify-orphans".to_owned()
+            "https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/gc/verify-orphans"
+                .to_owned()
         });
         if (!callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1"))
             || (!introspection_url.starts_with("https://")
@@ -204,7 +205,8 @@ impl AppState {
         let storage = Storage::open(storage_dir, StorageConfig::default())
             .map_err(|error| error.to_string())?;
         let commits = CommitStore::open(commit_dir).map_err(|error| error.to_string())?;
-        let leases = LeaseStore::open(config.data_dir.join("leases")).map_err(|error| error.to_string())?;
+        let leases =
+            LeaseStore::open(config.data_dir.join("leases")).map_err(|error| error.to_string())?;
         let http = Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
@@ -415,7 +417,10 @@ struct LeaseStore {
 impl LeaseStore {
     fn open(root: impl AsRef<Path>) -> Result<Self, String> {
         fs::create_dir_all(root.as_ref()).map_err(|error| error.to_string())?;
-        let store = Self { root: root.as_ref().to_path_buf(), lock: Mutex::new(()) };
+        let store = Self {
+            root: root.as_ref().to_path_buf(),
+            lock: Mutex::new(()),
+        };
         store.remove_expired()?;
         Ok(store)
     }
@@ -424,7 +429,12 @@ impl LeaseStore {
         self.root.join(format!("{lease_id}.json"))
     }
 
-    fn acquire(&self, account: &str, cas_ids: Vec<String>, ttl_seconds: u64) -> Result<LeaseRecord, String> {
+    fn acquire(
+        &self,
+        account: &str,
+        cas_ids: Vec<String>,
+        ttl_seconds: u64,
+    ) -> Result<LeaseRecord, String> {
         if account.trim().is_empty() || account.len() > 256 {
             return Err("conta invalida para lease".to_owned());
         }
@@ -434,12 +444,21 @@ impl LeaseStore {
         if !(30..=3600).contains(&ttl_seconds) {
             return Err("TTL de lease deve estar entre 30 e 3600 segundos".to_owned());
         }
-        if cas_ids.iter().any(|cas| cas.len() != 64 || !cas.bytes().all(|byte| byte.is_ascii_hexdigit())) {
+        if cas_ids
+            .iter()
+            .any(|cas| cas.len() != 64 || !cas.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
             return Err("identificador CAS invalido no lease".to_owned());
         }
-        let _guard = self.lock.lock().map_err(|_| "trava de leases indisponivel".to_owned())?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "trava de leases indisponivel".to_owned())?;
         let now = unix_now();
-        let mut unique = cas_ids.into_iter().map(|cas| cas.to_ascii_lowercase()).collect::<HashSet<_>>();
+        let mut unique = cas_ids
+            .into_iter()
+            .map(|cas| cas.to_ascii_lowercase())
+            .collect::<HashSet<_>>();
         if unique.len() > 512 {
             return Err("lease excede 512 chunks distintos".to_owned());
         }
@@ -467,7 +486,8 @@ impl LeaseStore {
             return Err("lease pertence a outra conta".to_owned());
         }
         fs::remove_file(path).map_err(|error| error.to_string())?;
-        File::open(&self.root).and_then(|directory| directory.sync_all())
+        File::open(&self.root)
+            .and_then(|directory| directory.sync_all())
             .map_err(|error| error.to_string())?;
         Ok(true)
     }
@@ -478,8 +498,12 @@ impl LeaseStore {
         let mut active = HashSet::new();
         for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
-            if !entry.file_type().map_err(|error| error.to_string())?.is_file()
-                || entry.path().extension().and_then(|value| value.to_str()) != Some("json") {
+            if !entry
+                .file_type()
+                .map_err(|error| error.to_string())?
+                .is_file()
+                || entry.path().extension().and_then(|value| value.to_str()) != Some("json")
+            {
                 continue;
             }
             let lease: LeaseRecord = read_json(&entry.path()).map_err(|error| error.to_string())?;
@@ -517,7 +541,8 @@ impl LeaseStore {
 }
 
 fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |value| value.as_secs())
 }
 
@@ -1445,7 +1470,8 @@ async fn acquire_lease(
                 expires_at_unix: lease.expires_at_unix,
                 cas_count: lease.cas_ids.len(),
             }),
-        ).into_response(),
+        )
+            .into_response(),
         Err(error) => error_response(StatusCode::BAD_REQUEST, "lease_invalido", error),
     }
 }
@@ -1458,11 +1484,19 @@ async fn release_lease(
     let _gc_guard = state.gc_lock.lock().await;
     match state.leases.release(&identity.account, &lease_id) {
         Ok(true) => Json(serde_json::json!({"released":true})).into_response(),
-        Ok(false) => error_response(StatusCode::NOT_FOUND, "lease_nao_encontrado", "Lease nao encontrado"),
+        Ok(false) => error_response(
+            StatusCode::NOT_FOUND,
+            "lease_nao_encontrado",
+            "Lease nao encontrado",
+        ),
         Err(error) if error == "lease pertence a outra conta" => {
             error_response(StatusCode::FORBIDDEN, "lease_de_outra_conta", error)
         }
-        Err(error) => error_response(StatusCode::INTERNAL_SERVER_ERROR, "lease_indisponivel", error),
+        Err(error) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "lease_indisponivel",
+            error,
+        ),
     }
 }
 
@@ -1492,7 +1526,8 @@ async fn verify_orphans_in_alpha(
 ) -> Result<HashSet<String>, String> {
     let payload = serde_json::json!({"account_id":account_id,"cas_ids":cas_ids});
     let body = serde_json::to_vec(&payload).map_err(|error| error.to_string())?;
-    let url = reqwest::Url::parse(&state.config.gc_verify_url).map_err(|error| error.to_string())?;
+    let url =
+        reqwest::Url::parse(&state.config.gc_verify_url).map_err(|error| error.to_string())?;
     let path = match url.query() {
         Some(query) => format!("{}?{query}", url.path()),
         None => url.path().to_owned(),
@@ -1514,8 +1549,13 @@ async fn verify_orphans_in_alpha(
     );
     let signing_key = SigningKey::from_bytes(&state.config.callback_signing_key);
     let signature = BASE64.encode(signing_key.sign(canonical.as_bytes()).to_bytes());
-    let response = state.http.post(&state.config.gc_verify_url)
-        .header(AUTHORIZATION, format!("Bearer {}", state.config.callback_token))
+    let response = state
+        .http
+        .post(&state.config.gc_verify_url)
+        .header(
+            AUTHORIZATION,
+            format!("Bearer {}", state.config.callback_token),
+        )
         .header("x-aplicativo", &state.config.callback_application)
         .header("x-versao-aplicativo", &state.config.callback_version)
         .header("x-chave-id", &state.config.callback_key_id)
@@ -1524,14 +1564,24 @@ async fn verify_orphans_in_alpha(
         .header("x-versao-assinatura", "1")
         .header("x-assinatura", signature)
         .json(&payload)
-        .send().await.map_err(|error| format!("Alpha Core indisponivel: {error}"))?;
+        .send()
+        .await
+        .map_err(|error| format!("Alpha Core indisponivel: {error}"))?;
     if !response.status().is_success() {
-        return Err(format!("Alpha Core recusou verificacao de GC: HTTP {}", response.status()));
+        return Err(format!(
+            "Alpha Core recusou verificacao de GC: HTTP {}",
+            response.status()
+        ));
     }
-    let resposta: AlphaGcVerificationResponse = response.json().await
+    let resposta: AlphaGcVerificationResponse = response
+        .json()
+        .await
         .map_err(|error| format!("Resposta de GC do Alpha Core invalida: {error}"))?;
     if resposta.account_id != account_id
-        || resposta.referenced_cas_ids.iter().any(|cas| !cas_ids.iter().any(|requested| requested == cas))
+        || resposta
+            .referenced_cas_ids
+            .iter()
+            .any(|cas| !cas_ids.iter().any(|requested| requested == cas))
     {
         return Err("Alpha Core retornou referencias fora do lote solicitado".to_owned());
     }
@@ -1543,9 +1593,11 @@ async fn run_garbage_collection(
     Extension(identity): Extension<AuthenticatedAccount>,
     Json(request): Json<GarbageCollectionRequest>,
 ) -> Response {
-    if !identity.permissions.iter().any(|permission| {
-        permission == "omega:gc:run" || permission == "admin:*"
-    }) {
+    if !identity
+        .permissions
+        .iter()
+        .any(|permission| permission == "omega:gc:run" || permission == "admin:*")
+    {
         return error_response(
             StatusCode::FORBIDDEN,
             "permissao_insuficiente",
@@ -1561,13 +1613,22 @@ async fn run_garbage_collection(
         );
     }
     let _gc_guard = state.gc_lock.lock().await;
-    let inventory = match state.storage.garbage_collection_inventory(minimum_age_seconds) {
+    let inventory = match state
+        .storage
+        .garbage_collection_inventory(minimum_age_seconds)
+    {
         Ok(inventory) => inventory,
         Err(error) => return storage_error(error),
     };
     let leases = match state.leases.active_pairs() {
         Ok(leases) => leases,
-        Err(error) => return error_response(StatusCode::SERVICE_UNAVAILABLE, "leases_indisponiveis", error),
+        Err(error) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "leases_indisponiveis",
+                error,
+            );
+        }
     };
 
     let mut por_conta: HashMap<String, HashSet<String>> = HashMap::new();
@@ -1575,7 +1636,10 @@ async fn run_garbage_collection(
         if let Some(cas) = &block.cas_id {
             let key = (block.account_id.clone(), cas.clone());
             if !leases.contains(&key) {
-                por_conta.entry(block.account_id.clone()).or_default().insert(cas.clone());
+                por_conta
+                    .entry(block.account_id.clone())
+                    .or_default()
+                    .insert(cas.clone());
             }
         }
     }
@@ -1604,7 +1668,10 @@ async fn run_garbage_collection(
 
     let mut por_segmento: HashMap<u64, Vec<&omega_core::GarbageCollectionBlock>> = HashMap::new();
     for block in &inventory {
-        por_segmento.entry(block.segment_id).or_default().push(block);
+        por_segmento
+            .entry(block.segment_id)
+            .or_default()
+            .push(block);
     }
     let mut segmentos_seguros = HashSet::new();
     for (segment_id, blocks) in por_segmento {
@@ -1618,8 +1685,15 @@ async fn run_garbage_collection(
             segmentos_seguros.insert(segment_id);
         }
     }
-    let segments_examined = inventory.iter().map(|block| block.segment_id).collect::<HashSet<_>>().len();
-    let blocks_removed = match state.storage.collect_unreferenced_segments(&segmentos_seguros, &orfaos_verificados) {
+    let segments_examined = inventory
+        .iter()
+        .map(|block| block.segment_id)
+        .collect::<HashSet<_>>()
+        .len();
+    let blocks_removed = match state
+        .storage
+        .collect_unreferenced_segments(&segmentos_seguros, &orfaos_verificados)
+    {
         Ok(removed) => removed,
         Err(error) => return storage_error(error),
     };
@@ -1631,7 +1705,8 @@ async fn run_garbage_collection(
             blocks_removed,
             minimum_age_seconds,
         }),
-    ).into_response()
+    )
+        .into_response()
 }
 
 fn validar_comprimento_chunk(
@@ -2505,15 +2580,23 @@ mod tests {
                 serde_json::to_vec(&serde_json::json!({
                     "cas_ids":[cas],
                     "ttl_seconds":300
-                })).unwrap(),
+                }))
+                .unwrap(),
                 "application/json",
             ))
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
         let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
         let lease: LeaseResponse = serde_json::from_slice(&body).unwrap();
         assert_eq!(lease.cas_count, 1);
-        assert!(state.leases.active_pairs().unwrap().contains(&("conta-teste".to_owned(), "a".repeat(64))));
+        assert!(
+            state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), "a".repeat(64)))
+        );
 
         let release = build_router(state.clone())
             .oneshot(signed_request(
@@ -2524,7 +2607,13 @@ mod tests {
             ))
             .await.unwrap();
         assert_eq!(release.status(), StatusCode::OK);
-        assert!(!state.leases.active_pairs().unwrap().contains(&("conta-teste".to_owned(), "a".repeat(64))));
+        assert!(
+            !state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), "a".repeat(64)))
+        );
     }
 
     #[test]
@@ -2538,7 +2627,12 @@ mod tests {
             assert!(store.release("conta-b", &lease_id).is_err());
         }
         let reopened = LeaseStore::open(directory.path()).unwrap();
-        assert!(reopened.active_pairs().unwrap().contains(&("conta-a".to_owned(), "b".repeat(64))));
+        assert!(
+            reopened
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-a".to_owned(), "b".repeat(64)))
+        );
         assert!(reopened.release("conta-a", &lease_id).unwrap());
     }
 
