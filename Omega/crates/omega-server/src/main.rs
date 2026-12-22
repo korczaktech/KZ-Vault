@@ -1344,9 +1344,17 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = test_state(directory.path());
         let key = AccountMasterKey::from_slice(&[7_u8; 32]).unwrap();
-        let encrypted = encrypt_chunk(&AccountId::new("conta-teste").unwrap(), &key, b"leitura cifrada").unwrap();
+        let encrypted = encrypt_chunk(
+            &AccountId::new("conta-teste").unwrap(),
+            &key,
+            b"leitura cifrada",
+        )
+        .unwrap();
         let cas = hex::encode(encrypted_content_id(&encrypted).unwrap());
-        state.storage.put_encrypted_payload(&AccountId::new("conta-teste").unwrap(), &encrypted).unwrap();
+        state
+            .storage
+            .put_encrypted_payload(&AccountId::new("conta-teste").unwrap(), &encrypted)
+            .unwrap();
 
         let response = build_router(state)
             .oneshot(signed_request(
@@ -1373,7 +1381,10 @@ mod tests {
             size: 0,
             chunks: Vec::new(),
         };
-        state.commits.persist("conta-teste", "chave-notificacao-omega-01", manifest).unwrap();
+        state
+            .commits
+            .persist("conta-teste", "chave-notificacao-omega-01", manifest)
+            .unwrap();
         let response = build_router(state)
             .oneshot(request(
                 "POST",
@@ -1397,7 +1408,9 @@ mod tests {
             chunks: Vec::new(),
         };
         let store = CommitStore::open(&commit_dir).unwrap();
-        store.persist("conta-teste", "chave-outbox-omega-01", manifest).unwrap();
+        store
+            .persist("conta-teste", "chave-outbox-omega-01", manifest)
+            .unwrap();
         drop(store);
 
         let reopened = CommitStore::open(&commit_dir).unwrap();
