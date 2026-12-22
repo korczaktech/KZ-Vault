@@ -2800,6 +2800,60 @@ mod tests {
         servidor.abort();
     }
 
+    #[tokio::test]
+    async fn gc_nao_remove_dados_quando_alpha_core_fica_indisponivel() {
+        let directory = tempfile::tempdir().unwrap();
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::new([8_u8; 32]);
+        let encrypted = encrypt_chunk(&account, &master_key, b"preservar durante indisponibilidade").unwrap();
+        let cas_id = encrypted_content_id(&encrypted).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new().route(
+            "/gc",
+            post(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+        );
+        let servidor = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let state = test_state_with_callback_and_gc(
+            directory.path(),
+            String::new(),
+            format!("http://{address}/gc"),
+        );
+        state.storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        state.storage.seal_active_segment().unwrap();
+        let pack_path = directory
+            .path()
+            .join("storage/packs/pack-0000000000000001.pack");
+        let pack = std::fs::OpenOptions::new().write(true).open(&pack_path).unwrap();
+        pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+
+        let identidade = AuthenticatedAccount {
+            account: "conta-teste".to_owned(),
+            application: "vault".to_owned(),
+            key_id: "vault-test-key".to_owned(),
+            permissions: vec!["omega:gc:run".to_owned()],
+        };
+        let resposta = run_garbage_collection(
+            State(state.clone()),
+            Extension(identidade),
+            Json(GarbageCollectionRequest {
+                minimum_age_seconds: Some(3600),
+            }),
+        )
+        .await;
+
+        assert_eq!(resposta.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(state.storage.segment_count().unwrap(), 1);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
+        assert!(pack_path.exists());
+        servidor.abort();
+    }
+
     #[test]
     fn outbox_pendente_protege_chunks_ate_confirmacao_do_alpha_core() {
         let directory = tempfile::tempdir().unwrap();
