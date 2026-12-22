@@ -156,6 +156,7 @@ struct IntrospectionResponse {
 
 enum IntrospectionError {
     Rejected,
+    #[allow(dead_code)]
     Unavailable(String),
 }
 
