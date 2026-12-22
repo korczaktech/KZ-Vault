@@ -1030,7 +1030,8 @@ fn make_cas_key(account: &AccountId, identifier: &[u8; 32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
-    use std::fs;
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
 
     use tempfile::tempdir;
 
