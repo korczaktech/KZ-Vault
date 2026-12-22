@@ -715,12 +715,8 @@ async fn deliver_commit(state: AppState, commit: StoredCommit) {
                 }
                 return;
             }
-            Ok(response) if response.status().is_client_error() && response.status() != StatusCode::TOO_MANY_REQUESTS => {
-                eprintln!("Omega: callback recusado permanentemente com {}", response.status());
-                return;
-            }
             Ok(response) => {
-                eprintln!("Omega: callback temporariamente indisponivel: {}", response.status());
+                eprintln!("Omega: callback ainda nao confirmado: {}", response.status());
             }
             Err(error) => {
                 eprintln!("Omega: falha de callback: {error}");
