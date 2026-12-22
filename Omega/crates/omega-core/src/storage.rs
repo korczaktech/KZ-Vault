@@ -701,7 +701,9 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
-        let block_id = storage.put(&account(), b"conteudo persistido").expect("bloco");
+        let block_id = storage
+            .put(&account(), b"conteudo persistido")
+            .expect("bloco");
         drop(storage);
 
         let path = directory.path().join("packs/pack-0000000000000001.pack");
