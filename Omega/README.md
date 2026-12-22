@@ -2,13 +2,19 @@
 
 Motor de armazenamento distribuido da Korczak Technologies.
 
-Esta pasta contem exclusivamente a implementacao do Omega dentro do monorepositorio KZ-Vault. A Fase 0 prepara a estrutura; nao implementa armazenamento funcional, criptografia, deduplicacao, protocolo de upload, GC ou redundancia, que pertencem as Fases 1 a 5.
+O Omega e implementado em Rust. Esta pasta contem o motor, o servidor, a fronteira do cliente WASM e a documentacao tecnica.
+
+## Estado
+
+- Fase 0: fundacao estrutural concluida e validada.
+- Fase 1: motor de armazenamento implementado; Packfiles append-only, rotacao de segmentos, indice redb e validacao de integridade.
+- Fases 2 a 5: ainda nao implementadas.
 
 ## Estrutura
 
-- `crates/omega-core`: contratos e tipos compartilhados do motor.
-- `crates/omega-server`: ponto de entrada do servico, ainda sem protocolo de armazenamento.
-- `crates/omega-wasm`: fronteira inicial do cliente WebAssembly.
+- `crates/omega-core`: tipos, packfiles, indice persistente e API local de armazenamento.
+- `crates/omega-server`: processo do servico.
+- `crates/omega-wasm`: fronteira do cliente WebAssembly.
 - `docs/`: arquitetura, contratos e roadmap.
 
 ## Desenvolvimento
@@ -22,4 +28,4 @@ cargo test --workspace
 cargo check -p omega-wasm --target wasm32-unknown-unknown
 ```
 
-A Fase 0 corresponde a 0% do escopo funcional. Sua conclusao apenas libera o inicio da Fase 1.
+O motor local ainda nao expoe endpoints HTTP; o protocolo pertence a Fase 3.

@@ -13,25 +13,22 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 ## Fase 0 — Fundacao estrutural
 
-- [x] Estrutura do repositorio dentro de `KZ-Vault/Omega`
-- [x] Workspace Rust
+- [x] Estrutura do repositorio e workspace Rust
 - [x] Separacao entre core, servidor e cliente WASM
-- [x] Dependencias iniciais
-- [x] Estrutura de modulos
-- [x] Configuracao de compilacao
-- [x] Testes automatizados iniciais
-- [x] Workflow inicial de CI
-- [x] Documentacao tecnica
-- [x] Fronteiras e contratos planejados com Alpha Core
+- [x] Configuracao de compilacao e dependencias iniciais
+- [x] Testes automatizados e workflow inicial de CI
+- [x] Documentacao tecnica e fronteiras Alpha Core
 
-**Estado:** implementacao estrutural criada. A validacao automatizada remota ainda precisa concluir com sucesso para que a fase seja formalmente encerrada.
+**Estado:** concluida e validada pelo workflow remoto antes do inicio da Fase 1.
 
 ## Fase 1 — Motor de armazenamento (20%)
 
-- [ ] Append-Only Packfiles (5%)
-- [ ] Gerenciamento de blocos e segmentos (5%)
-- [ ] Indice persistente redb ou Fjall (5%)
-- [ ] Persistencia, leitura e integridade basica (5%)
+- [x] Append-Only Packfiles (5%)
+- [x] Gerenciamento de blocos e segmentos (5%)
+- [x] Indice persistente redb (5%)
+- [x] Persistencia, leitura e integridade basica (5%)
+
+**Estado:** implementacao realizada. A conclusao formal depende da aprovacao de todos os jobs do CI no commit que contem esta implementacao.
 
 ## Fase 2 — Criptografia e deduplicacao (20%)
 
@@ -63,4 +60,4 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 ## Regra de conclusao
 
-Compilar nao encerra uma fase. Cada entrega precisa de implementacao, testes adequados e verificacao dos criterios de aceite. Nenhuma funcionalidade das fases 1 a 5 e contabilizada como concluida nesta fundacao.
+Compilar nao encerra uma fase. Cada entrega precisa de implementacao, testes adequados e verificacao dos criterios de aceite. Nenhuma funcionalidade das fases 2 a 5 e contabilizada nesta fase.
