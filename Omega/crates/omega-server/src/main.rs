@@ -2802,7 +2802,7 @@ mod tests {
                 "POST",
                 "/api/v1/leases",
                 serde_json::to_vec(&serde_json::json!({
-                    "cas_ids":[cas],
+                    "cas_ids":[cas.clone()],
                     "ttl_seconds":300
                 }))
                 .unwrap(),
@@ -2819,7 +2819,7 @@ mod tests {
                 .leases
                 .active_pairs()
                 .unwrap()
-                .contains(&("conta-teste".to_owned(), "a".repeat(64)))
+                .contains(&("conta-teste".to_owned(), cas.clone()))
         );
 
         let release = build_router(state.clone())
@@ -2837,7 +2837,7 @@ mod tests {
                 .leases
                 .active_pairs()
                 .unwrap()
-                .contains(&("conta-teste".to_owned(), "a".repeat(64)))
+                .contains(&("conta-teste".to_owned(), cas))
         );
     }
 
