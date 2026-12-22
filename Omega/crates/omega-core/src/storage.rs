@@ -1408,7 +1408,11 @@ mod tests {
         }
 
         fs::remove_file(directory.path().join("index.redb")).unwrap();
-        fs::write(directory.path().join("index.rebuild"), b"omega-index-rebuild-v1").unwrap();
+        fs::write(
+            directory.path().join("index.rebuild"),
+            b"omega-index-rebuild-v1",
+        )
+        .unwrap();
         drop(PersistentIndex::open(&directory.path().join("index.redb")).unwrap());
 
         let reopened = Storage::open(directory.path(), StorageConfig::default())
