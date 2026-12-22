@@ -1261,6 +1261,35 @@ mod tests {
     }
 
     #[test]
+    fn reconstrui_bloom_versao_legada_apos_atualizacao_do_formato() {
+        let directory = tempdir().expect("diretorio temporario");
+        let master = master_key();
+        let identifier;
+        {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            let encrypted = encrypt_chunk(&account(), &master, b"migracao bloom")
+                .expect("chunk cifrado");
+            identifier =
+                crate::crypto::encrypted_content_id(&encrypted).expect("identificador CAS");
+            storage
+                .put_encrypted_payload(&account(), &encrypted)
+                .expect("chunk persistido");
+            storage.flush().expect("Bloom persistido");
+        }
+
+        let bloom_path = directory.path().join("bloom.bin");
+        let mut bytes = fs::read(&bloom_path).expect("Bloom lido");
+        bytes[4] = 1;
+        fs::write(&bloom_path, bytes).expect("formato legado simulado");
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("Bloom legado reconstruido");
+        assert!(reopened.contains_cas(&account(), &identifier).expect("CAS encontrado"));
+        assert_eq!(fs::read(bloom_path).expect("Bloom atualizado")[4], 2);
+    }
+
+    #[test]
     fn chave_mestra_invalida_e_rejeitada() {
         assert!(AccountMasterKey::from_slice(&[1_u8; 31]).is_err());
     }
