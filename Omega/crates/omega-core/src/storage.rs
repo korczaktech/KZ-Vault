@@ -143,13 +143,25 @@ impl Storage {
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(&root)?;
         let index_path = root.join("index.redb");
-        let index_existed = index_path.exists();
+        let rebuild_marker = root.join("index.rebuild");
+        let index_needs_rebuild = !index_path.exists() || rebuild_marker.exists();
+        if index_needs_rebuild && !rebuild_marker.exists() {
+            let mut marker = File::create(&rebuild_marker)?;
+            marker.write_all(b"omega-index-rebuild-v1")?;
+            marker.sync_all()?;
+            File::open(&root)?.sync_all()?;
+        }
+        if rebuild_marker.exists() && index_path.exists() {
+            fs::remove_file(&index_path)?;
+            File::open(&root)?.sync_all()?;
+        }
         let index = PersistentIndex::open(&index_path)?;
         let bloom_path = root.join("bloom.bin");
         let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
-        let index_needs_rebuild = !index_existed || index.block_entries()?.is_empty();
         if index_needs_rebuild {
             rebuild_index_from_packfiles(&root.join("packs"), &index, config.max_block_size)?;
+            fs::remove_file(&rebuild_marker)?;
+            File::open(&root)?.sync_all()?;
         }
         let recovered_orphan_segments = segments.remove_unreferenced(&index.segment_ids()?)?;
         let recovered_tail_segments = segments
@@ -1396,6 +1408,7 @@ mod tests {
         }
 
         fs::remove_file(directory.path().join("index.redb")).unwrap();
+        fs::write(directory.path().join("index.rebuild"), b"omega-index-rebuild-v1").unwrap();
         drop(PersistentIndex::open(&directory.path().join("index.redb")).unwrap());
 
         let reopened = Storage::open(directory.path(), StorageConfig::default())
