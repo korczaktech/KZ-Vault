@@ -887,11 +887,13 @@ fn make_cas_key(account: &AccountId, identifier: &[u8; 32]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::fs;
 
     use tempfile::tempdir;
 
     use super::{Storage, StorageConfig, StorageError};
+    use crate::crypto::encrypted_content_id;
     use crate::{
         AccountId, AccountMasterKey, ChunkingConfig, CryptoError, decrypt_chunk, encrypt_chunk,
     };
