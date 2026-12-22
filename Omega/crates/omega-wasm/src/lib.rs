@@ -186,10 +186,9 @@ mod tests {
     fn identificador_cas_wasm_corresponde_ao_cabecalho_cifrado() {
         let key = [0x42_u8; 32];
         let plaintext = b"conteudo cliente";
-        let identifier = identificador_cas("conta-teste", &key, plaintext)
-            .expect("identificador CAS");
-        let encrypted = cifrar_chunk("conta-teste", &key, plaintext)
-            .expect("chunk cifrado");
+        let identifier =
+            identificador_cas("conta-teste", &key, plaintext).expect("identificador CAS");
+        let encrypted = cifrar_chunk("conta-teste", &key, plaintext).expect("chunk cifrado");
         assert_eq!(identifier.as_slice(), &encrypted[1..33]);
     }
 

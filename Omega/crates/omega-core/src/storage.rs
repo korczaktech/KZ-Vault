@@ -5,7 +5,9 @@ use std::sync::Mutex;
 
 use crate::bloom::BloomFilter;
 use crate::chunking::{ChunkingConfig, stream_content};
-use crate::crypto::{AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypted_content_id, encrypt_chunk};
+use crate::crypto::{
+    AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypt_chunk, encrypted_content_id,
+};
 use crate::index::{IndexEntry, PersistentIndex};
 use crate::packfile::{RECORD_HEADER_SIZE, RECORD_MAGIC, RECORD_VERSION, SegmentManager};
 use crate::{AccountId, BlockId};
@@ -588,7 +590,9 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{Storage, StorageConfig, StorageError};
-    use crate::{AccountId, AccountMasterKey, ChunkingConfig, CryptoError, decrypt_chunk, encrypt_chunk};
+    use crate::{
+        AccountId, AccountMasterKey, ChunkingConfig, CryptoError, decrypt_chunk, encrypt_chunk,
+    };
 
     fn account() -> AccountId {
         AccountId::new("conta-teste").expect("conta valida")
@@ -949,7 +953,10 @@ mod tests {
             .expect("CAS reutilizado");
 
         assert_eq!(first, second);
-        assert_eq!(storage.get(&account(), first).expect("payload bruto"), encrypted);
+        assert_eq!(
+            storage.get(&account(), first).expect("payload bruto"),
+            encrypted
+        );
         assert_ne!(
             storage.get(&account(), first).expect("payload bruto"),
             plaintext.as_slice()

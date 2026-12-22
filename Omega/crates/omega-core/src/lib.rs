@@ -12,7 +12,7 @@ mod types;
 
 pub use chunking::{Chunk, ChunkingConfig, split_content, stream_content};
 pub use crypto::{
-    AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypted_content_id, encrypt_chunk,
+    AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypt_chunk, encrypted_content_id,
 };
 pub use storage::{ChunkReference, Storage, StorageConfig, StorageError};
 pub use types::{AccountId, BlockId};
