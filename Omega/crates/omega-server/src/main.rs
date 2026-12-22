@@ -1330,6 +1330,7 @@ async fn commit_manifest(
     headers: HeaderMap,
     Json(request): Json<CommitRequest>,
 ) -> Response {
+    let _gc_guard = state.gc_lock.lock().await;
     let Some(key) = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())
