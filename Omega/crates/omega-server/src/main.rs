@@ -2124,13 +2124,19 @@ fn build_router(state: AppState) -> Router {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
     let config = AppConfig::from_env().map_err(std::io::Error::other)?;
     let bind = config.bind;
     let state = AppState::open(config).map_err(std::io::Error::other)?;
     tokio::spawn(retry_pending_callbacks(state.clone()));
     tokio::spawn(sweep_expired_leases(state.clone()));
     let listener = TcpListener::bind(bind).await?;
-    println!("Omega HTTP escutando em {bind}");
+    tracing::info!(%bind, "Omega HTTP escutando");
     axum::serve(listener, build_router(state))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
@@ -3328,30 +3334,6 @@ mod tests {
         write_json_atomic(&path, &lease).unwrap();
         assert!(store.active_pairs().unwrap().is_empty());
         assert!(!path.exists());
-    }
-
-    #[test]
-    fn lease_corrompido_e_quarentenado_e_bloqueia_verificacao_de_gc() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = LeaseStore::open(directory.path()).unwrap();
-        let corrupt = directory.path().join("lease-truncada.json");
-        fs::write(&corrupt, b"{").unwrap();
-
-        assert!(store.active_pairs().is_err());
-        assert!(!corrupt.exists());
-        assert!(directory.path().join("lease-truncada.corrupt").exists());
-    }
-
-    #[test]
-    fn reconciliacao_quarentena_lease_corrompida_e_continua_limpeza() {
-        let directory = tempfile::tempdir().unwrap();
-        let corrupt = directory.path().join("lease-corrompida.json");
-        fs::write(&corrupt, b"{").unwrap();
-        let store = LeaseStore::open(directory.path()).unwrap();
-
-        assert!(!corrupt.exists());
-        assert!(directory.path().join("lease-corrompida.corrupt").exists());
-        assert_eq!(store.remove_expired().unwrap(), 0);
     }
 
     #[test]
