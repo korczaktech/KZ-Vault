@@ -782,6 +782,7 @@ struct CommitResponse {
     estado: &'static str,
     callback_pendente: bool,
     callback_bloqueado: bool,
+    callback_erro: Option<String>,
     repetido: bool,
 }
 
@@ -869,6 +870,7 @@ async fn commit_manifest(
         estado: "persistido",
         callback_pendente: !commit.callback_delivered,
         callback_bloqueado: commit.callback_blocked,
+        callback_erro: commit.callback_error.clone(),
         repetido: !created,
     };
     (
@@ -1433,6 +1435,31 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[test]
+    fn callback_bloqueado_sai_da_fila_e_notificacao_reativa() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = CommitStore::open(directory.path()).unwrap();
+        let manifest = FileManifest {
+            file_id: "arquivo-bloqueado".to_owned(),
+            file_name: "vazio.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        let (commit, _) = store
+            .persist("conta-teste", "chave-bloqueio-omega-01", manifest)
+            .unwrap();
+        store.mark_blocked(&commit, "HTTP 401".to_owned()).unwrap();
+        assert!(store.pending().unwrap().is_empty());
+
+        let reativado = store
+            .reset_blocked("conta-teste", "chave-bloqueio-omega-01")
+            .unwrap()
+            .unwrap();
+        assert!(!reativado.callback_blocked);
+        assert_eq!(store.pending().unwrap().len(), 1);
     }
 
     #[test]
