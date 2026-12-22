@@ -11,7 +11,7 @@ use std::time::Duration;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, Path as RoutePath, Request, State};
 use axum::http::header::AUTHORIZATION;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::time::sleep;
+use tower_http::cors::{Any, AllowOrigin, CorsLayer};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -48,6 +49,7 @@ struct AppConfig {
     data_dir: PathBuf,
     bind: SocketAddr,
     public_keys: HashMap<String, HashMap<String, String>>,
+    cors_origins: Vec<HeaderValue>,
 }
 
 impl AppConfig {
@@ -87,6 +89,18 @@ impl AppConfig {
             .map_err(|_| "OMEGA_PUBLIC_KEYS_JSON nao configurado".to_owned())?;
         let public_keys = serde_json::from_str(&public_keys_json)
             .map_err(|error| format!("OMEGA_PUBLIC_KEYS_JSON invalido: {error}"))?;
+        let cors_origins_text = std::env::var("OMEGA_CORS_ORIGINS")
+            .unwrap_or_else(|_| "https://korczaktech.com.br".to_owned());
+        let cors_origins = cors_origins_text
+            .split(',')
+            .map(str::trim)
+            .filter(|origin| !origin.is_empty())
+            .map(HeaderValue::from_str)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("OMEGA_CORS_ORIGINS invalido: {error}"))?;
+        if cors_origins.is_empty() {
+            return Err("OMEGA_CORS_ORIGINS precisa conter ao menos uma origem".to_owned());
+        }
         let bind = std::env::var("OMEGA_BIND")
             .unwrap_or_else(|_| "0.0.0.0:10000".to_owned())
             .parse()
@@ -110,6 +124,7 @@ impl AppConfig {
                 .into(),
             bind,
             public_keys,
+            cors_origins,
         })
     }
 }
@@ -1431,12 +1446,17 @@ fn build_router(state: AppState) -> Router {
         .route_layer(middleware::from_fn(authenticate))
         .layer(Extension(state.clone()))
         .with_state(state.clone());
+    let cors = CorsLayer::new()
+        .allow_origin(AllowOrigin::list(state.config.cors_origins.clone()))
+        .allow_methods([Method::GET, Method::POST, Method::PUT])
+        .allow_headers(Any);
     Router::new()
         .route(
             "/health",
             get(|| async { Json(serde_json::json!({"service":"omega","status":"ok"})) }),
         )
         .merge(protected)
+        .layer(cors)
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024 + 49))
         .with_state(state)
 }
@@ -1494,6 +1514,7 @@ mod tests {
                     ),
                 )]),
             )]),
+            cors_origins: vec![HeaderValue::from_static("https://korczaktech.com.br")],
         };
         AppState::open(config).unwrap()
     }
@@ -1566,6 +1587,49 @@ mod tests {
             .header("content-type", content_type)
             .body(Body::from(body))
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn cors_responde_preflight_para_origem_autorizada() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let response = build_router(state)
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/api/v1/chunks/probe")
+                    .header("origin", "https://korczaktech.com.br")
+                    .header("access-control-request-method", "POST")
+                    .header("access-control-request-headers", "authorization,x-aplicativo")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        assert_eq!(
+            response.headers().get("access-control-allow-origin").unwrap(),
+            "https://korczaktech.com.br"
+        );
+    }
+
+    #[tokio::test]
+    async fn cors_nao_autoriza_origem_desconhecida() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let response = build_router(state)
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/api/v1/chunks/probe")
+                    .header("origin", "https://origem-invalida.example")
+                    .header("access-control-request-method", "POST")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response.headers().get("access-control-allow-origin").is_none());
     }
 
     #[tokio::test]
