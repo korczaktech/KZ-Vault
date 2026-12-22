@@ -1696,7 +1696,7 @@ mod tests {
         let body_hash = hex::encode(Sha256::digest(&body));
         let token_hash = hex::encode(Sha256::digest(authorization.as_bytes()));
         let canonical = format!(
-            "ALPHA-CORE-REQUEST-V1\\nPOST\\n/api/v1/armazenamento/commits\\n{application}\\n{version}\\n{key_id}\\n{date}\\n{nonce}\\n{token_hash}\\n{body_hash}"
+            "ALPHA-CORE-REQUEST-V1\nPOST\n/api/v1/armazenamento/commits\n{application}\n{version}\n{key_id}\n{date}\n{nonce}\n{token_hash}\n{body_hash}"
         );
         let Ok(signature_bytes) = BASE64.decode(signature) else {
             return StatusCode::UNAUTHORIZED;
