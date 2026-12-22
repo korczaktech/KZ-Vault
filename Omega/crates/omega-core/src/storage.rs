@@ -208,7 +208,9 @@ impl Storage {
         account: &AccountId,
         encrypted_payload: &[u8],
     ) -> Result<BlockId, StorageError> {
-        let _gc_guard = self.gc_gate.read()
+        let _gc_guard = self
+            .gc_gate
+            .read()
             .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
         let _guard = self
             .write_lock
@@ -246,7 +248,9 @@ impl Storage {
         master_key: &AccountMasterKey,
         plaintext: &[u8],
     ) -> Result<BlockId, StorageError> {
-        let _gc_guard = self.gc_gate.read()
+        let _gc_guard = self
+            .gc_gate
+            .read()
             .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
         let _guard = self
             .write_lock
@@ -491,7 +495,9 @@ impl Storage {
         &self,
         minimum_age_seconds: u64,
     ) -> Result<Vec<GarbageCollectionBlock>, StorageError> {
-        let _gc_guard = self.gc_gate.read()
+        let _gc_guard = self
+            .gc_gate
+            .read()
             .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
         let active = self
             .segments
@@ -550,7 +556,9 @@ impl Storage {
             .write_lock
             .lock()
             .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
-        let active = self.segments.lock()
+        let active = self
+            .segments
+            .lock()
             .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
             .active_segment_id();
         if active.is_some_and(|id| segment_ids.contains(&id)) {
@@ -559,7 +567,10 @@ impl Storage {
             ));
         }
         let entries = self.index.block_entries()?;
-        let cas_by_block = self.index.cas_entries()?.into_iter()
+        let cas_by_block = self
+            .index
+            .cas_entries()?
+            .into_iter()
             .map(|(key, block_id)| {
                 let (account, cas_id) = decode_cas_key(&key)?;
                 Ok((block_id, (account.as_str().to_owned(), hex::encode(cas_id))))
@@ -683,7 +694,9 @@ impl Storage {
     }
 
     pub fn get(&self, account: &AccountId, block_id: BlockId) -> Result<Vec<u8>, StorageError> {
-        let _gc_guard = self.gc_gate.read()
+        let _gc_guard = self
+            .gc_gate
+            .read()
             .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
         let key = make_index_key(account, block_id);
         let entry = self.index.get(&key)?.ok_or(StorageError::NotFound)?;
