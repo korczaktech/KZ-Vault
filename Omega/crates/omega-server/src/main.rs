@@ -1339,6 +1339,73 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn recupera_payload_cifrado_por_cas() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let key = AccountMasterKey::from_slice(&[7_u8; 32]).unwrap();
+        let encrypted = encrypt_chunk(&AccountId::new("conta-teste").unwrap(), &key, b"leitura cifrada").unwrap();
+        let cas = hex::encode(encrypted_content_id(&encrypted).unwrap());
+        state.storage.put_encrypted_payload(&AccountId::new("conta-teste").unwrap(), &encrypted).unwrap();
+
+        let response = build_router(state)
+            .oneshot(signed_request(
+                "GET",
+                &format!("/api/v1/chunks/{cas}"),
+                Vec::new(),
+                "application/octet-stream",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(payload.as_ref(), encrypted.as_slice());
+    }
+
+    #[tokio::test]
+    async fn cliente_pode_antecipar_callback_de_commit_pendente() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let manifest = FileManifest {
+            file_id: "arquivo-notificacao".to_owned(),
+            file_name: "vazio.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        state.commits.persist("conta-teste", "chave-notificacao-omega-01", manifest).unwrap();
+        let response = build_router(state)
+            .oneshot(request(
+                "POST",
+                "/api/v1/commits/chave-notificacao-omega-01/notify",
+                b"{}".to_vec(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[test]
+    fn outbox_pendente_sobrevive_a_reabertura() {
+        let directory = tempfile::tempdir().unwrap();
+        let commit_dir = directory.path().join("commits");
+        let manifest = FileManifest {
+            file_id: "arquivo-outbox".to_owned(),
+            file_name: "vazio.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        let store = CommitStore::open(&commit_dir).unwrap();
+        store.persist("conta-teste", "chave-outbox-omega-01", manifest).unwrap();
+        drop(store);
+
+        let reopened = CommitStore::open(&commit_dir).unwrap();
+        let pending = reopened.pending().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].idempotency_key, "chave-outbox-omega-01");
+    }
+
     #[test]
     fn valida_manifesto_contiguo_e_tamanho_total() {
         let manifest = FileManifest {
