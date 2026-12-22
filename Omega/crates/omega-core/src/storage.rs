@@ -1082,7 +1082,7 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
-        let block_id = storage
+        storage
             .put(&account(), b"conteudo persistido")
             .expect("bloco");
         drop(storage);
@@ -1092,10 +1092,8 @@ mod tests {
         file.set_len(20).expect("segmento truncado");
         file.sync_all().expect("truncamento sincronizado");
 
-        let reopened = Storage::open(directory.path(), StorageConfig::default())
-            .expect("armazenamento reaberto");
         assert!(matches!(
-            reopened.get(&account(), block_id),
+            Storage::open(directory.path(), StorageConfig::default()),
             Err(StorageError::Corrupt(_))
         ));
     }
@@ -1133,7 +1131,7 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
-        let block_id = storage
+        storage
             .put(&account(), b"cabecalho")
             .expect("bloco persistido");
         drop(storage);
@@ -1144,10 +1142,8 @@ mod tests {
         file.write_all(&[0xff]).expect("versao corrompida");
         file.sync_all().expect("alteracao sincronizada");
 
-        let reopened = Storage::open(directory.path(), StorageConfig::default())
-            .expect("armazenamento reaberto");
         assert!(matches!(
-            reopened.get(&account(), block_id),
+            Storage::open(directory.path(), StorageConfig::default()),
             Err(StorageError::Corrupt(_))
         ));
     }
@@ -1176,7 +1172,7 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
-        let block_id = storage
+        storage
             .put(&account(), b"conteudo original")
             .expect("bloco persistido");
         let segment_path = fs::read_dir(directory.path().join("packs"))
@@ -1195,10 +1191,8 @@ mod tests {
         file.write_all(&[0xff]).expect("payload alterado");
         file.sync_all().expect("alteracao sincronizada");
 
-        let reopened = Storage::open(directory.path(), StorageConfig::default())
-            .expect("armazenamento reaberto");
         assert!(matches!(
-            reopened.get(&account(), block_id),
+            Storage::open(directory.path(), StorageConfig::default()),
             Err(StorageError::Corrupt(_))
         ));
     }
