@@ -146,15 +146,6 @@ impl Storage {
         let index_existed = index_path.exists();
         let index = PersistentIndex::open(&index_path)?;
         let bloom_path = root.join("bloom.bin");
-        let cas_count = index.cas_count()?;
-        let cas_fingerprint = index.cas_fingerprint()?;
-        let (bloom, rebuilt) = match BloomFilter::load(&bloom_path, cas_count, &cas_fingerprint)? {
-            Some(filter) => (filter, false),
-            None => (BloomFilter::from_keys(&index.cas_keys()?), true),
-        };
-        if rebuilt {
-            bloom.persist(&bloom_path)?;
-        }
         let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
         if !index_existed {
             rebuild_index_from_packfiles(&root.join("packs"), &index, config.max_block_size)?;
@@ -169,6 +160,15 @@ impl Storage {
                     StorageError::Io(error)
                 }
             })?;
+        let cas_count = index.cas_count()?;
+        let cas_fingerprint = index.cas_fingerprint()?;
+        let (bloom, rebuilt) = match BloomFilter::load(&bloom_path, cas_count, &cas_fingerprint)? {
+            Some(filter) => (filter, false),
+            None => (BloomFilter::from_keys(&index.cas_keys()?), true),
+        };
+        if rebuilt {
+            bloom.persist(&bloom_path)?;
+        }
 
         let storage = Self {
             root,
