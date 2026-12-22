@@ -567,7 +567,10 @@ impl LeaseStore {
                 Ok(lease) => lease,
                 Err(error) => {
                     let quarantined = self.quarantine_corrupt(&entry.path())?;
-                    return Err(format!("lease corrompida em quarentena ({}): {error:?}; GC bloqueado ate reconciliacao", quarantined.display()));
+                    return Err(format!(
+                        "lease corrompida em quarentena ({}): {error:?}; GC bloqueado ate reconciliacao",
+                        quarantined.display()
+                    ));
                 }
             };
             if lease.expires_at_unix > now {
@@ -1988,14 +1991,14 @@ async fn deliver_commit(state: AppState, commit: StoredCommit) {
         let body = match serde_json::to_vec(&payload) {
             Ok(body) => body,
             Err(error) => {
-                eprintln!("Omega: nao foi possivel serializar callback: {error}");
+                tracing::error!(error = %error, "nao foi possivel serializar callback");
                 return;
             }
         };
         let url = match reqwest::Url::parse(&state.config.callback_url) {
             Ok(url) => url,
             Err(error) => {
-                eprintln!("Omega: URL do callback invalida: {error}");
+                tracing::error!(error = %error, "URL do callback invalida");
                 return;
             }
         };
@@ -2044,7 +2047,7 @@ async fn deliver_commit(state: AppState, commit: StoredCommit) {
         match response {
             Ok(response) if response.status().is_success() => {
                 if let Err(error) = state.commits.mark_delivered(&commit) {
-                    eprintln!("Omega: nao foi possivel confirmar callback: {error:?}");
+                    tracing::error!(error = ?error, "nao foi possivel confirmar callback");
                 }
                 return;
             }
@@ -2059,21 +2062,16 @@ async fn deliver_commit(state: AppState, commit: StoredCommit) {
             {
                 let message = format!("Alpha Core recusou o callback com {}", response.status());
                 if let Err(error) = state.commits.mark_blocked(&commit, message.clone()) {
-                    eprintln!("Omega: nao foi possivel bloquear callback: {error:?}");
+                    tracing::error!(error = ?error, "nao foi possivel bloquear callback");
                 }
-                eprintln!(
-                    "Omega: callback bloqueado; notificacao explicita pode reativar: {message}"
-                );
+                tracing::error!(error = %message, "callback bloqueado; notificacao explicita pode reativar");
                 return;
             }
             Ok(response) => {
-                eprintln!(
-                    "Omega: callback ainda nao confirmado: {}",
-                    response.status()
-                );
+                tracing::warn!(status = %response.status(), "callback ainda nao confirmado");
             }
             Err(error) => {
-                eprintln!("Omega: falha de callback: {error}");
+                tracing::warn!(error = %error, "falha de callback");
             }
         }
         sleep(Duration::from_secs(delay_seconds)).await;
@@ -2089,7 +2087,7 @@ async fn retry_pending_callbacks(state: AppState) {
                     schedule_delivery(state.clone(), commit);
                 }
             }
-            Err(error) => eprintln!("Omega: falha ao consultar outbox: {error:?}"),
+            Err(error) => tracing::error!(error = ?error, "falha ao consultar outbox"),
         }
         sleep(Duration::from_secs(2)).await;
     }
@@ -3331,6 +3329,30 @@ mod tests {
         write_json_atomic(&path, &lease).unwrap();
         assert!(store.active_pairs().unwrap().is_empty());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn lease_corrompido_e_quarentenado_e_bloqueia_verificacao_de_gc() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LeaseStore::open(directory.path()).unwrap();
+        let corrupt = directory.path().join("lease-truncada.json");
+        fs::write(&corrupt, b"{").unwrap();
+
+        assert!(store.active_pairs().is_err());
+        assert!(!corrupt.exists());
+        assert!(directory.path().join("lease-truncada.corrupt").exists());
+    }
+
+    #[test]
+    fn reconciliacao_quarentena_lease_corrompida_e_continua_limpeza() {
+        let directory = tempfile::tempdir().unwrap();
+        let corrupt = directory.path().join("lease-corrompida.json");
+        fs::write(&corrupt, b"{").unwrap();
+        let store = LeaseStore::open(directory.path()).unwrap();
+
+        assert!(!corrupt.exists());
+        assert!(directory.path().join("lease-corrompida.corrupt").exists());
+        assert_eq!(store.remove_expired().unwrap(), 0);
     }
 
     #[test]
