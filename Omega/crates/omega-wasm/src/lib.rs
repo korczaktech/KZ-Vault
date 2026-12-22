@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
 
-use omega_core::{
-    AccountId, AccountMasterKey, ChunkingConfig, decrypt_chunk, encrypt_chunk, split_content,
-};
+use omega_core::{AccountId, AccountMasterKey, ChunkingConfig, decrypt_chunk, encrypt_chunk, split_content};
 use wasm_bindgen::prelude::*;
 
 /// Identifica a versao da interface WASM do Omega.
@@ -14,11 +12,7 @@ pub fn versao_estrutural() -> String {
 
 /// Cifra um chunk no cliente usando a chave mestra da conta.
 #[wasm_bindgen]
-pub fn cifrar_chunk(
-    id_conta: &str,
-    chave_mestra: &[u8],
-    conteudo: &[u8],
-) -> Result<Vec<u8>, JsValue> {
+pub fn cifrar_chunk(id_conta: &str, chave_mestra: &[u8], conteudo: &[u8]) -> Result<Vec<u8>, JsValue> {
     let account = AccountId::new(id_conta).map_err(JsValue::from_str)?;
     let key = AccountMasterKey::from_slice(chave_mestra)
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
@@ -27,16 +21,11 @@ pub fn cifrar_chunk(
 
 /// Decifra e autentica um chunk no cliente.
 #[wasm_bindgen]
-pub fn decifrar_chunk(
-    id_conta: &str,
-    chave_mestra: &[u8],
-    conteudo_cifrado: &[u8],
-) -> Result<Vec<u8>, JsValue> {
+pub fn decifrar_chunk(id_conta: &str, chave_mestra: &[u8], conteudo_cifrado: &[u8]) -> Result<Vec<u8>, JsValue> {
     let account = AccountId::new(id_conta).map_err(JsValue::from_str)?;
     let key = AccountMasterKey::from_slice(chave_mestra)
         .map_err(|error| JsValue::from_str(&error.to_string()))?;
-    decrypt_chunk(&account, &key, conteudo_cifrado)
-        .map_err(|error| JsValue::from_str(&error.to_string()))
+    decrypt_chunk(&account, &key, conteudo_cifrado).map_err(|error| JsValue::from_str(&error.to_string()))
 }
 
 /// Retorna pares offset/tamanho para o cliente fatiar o arquivo original.

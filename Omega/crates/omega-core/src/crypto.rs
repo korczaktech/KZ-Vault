@@ -74,9 +74,18 @@ impl std::error::Error for CryptoError {}
 
 /// Identificador CAS deterministico, isolado pela chave mestra da conta.
 #[must_use]
-pub fn content_id(account: &AccountId, master_key: &AccountMasterKey, plaintext: &[u8]) -> [u8; 32] {
+pub fn content_id(
+    account: &AccountId,
+    master_key: &AccountMasterKey,
+    plaintext: &[u8],
+) -> [u8; 32] {
     let plaintext_hash = blake3::hash(plaintext);
-    keyed_digest(account, master_key, CONTENT_CONTEXT, plaintext_hash.as_bytes())
+    keyed_digest(
+        account,
+        master_key,
+        CONTENT_CONTEXT,
+        plaintext_hash.as_bytes(),
+    )
 }
 
 /// Cifra um chunk no formato versionado do Omega.

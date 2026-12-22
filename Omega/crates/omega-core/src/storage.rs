@@ -196,13 +196,9 @@ impl Storage {
         }
 
         let encrypted = encrypt_chunk(account, master_key, plaintext)?;
-        let encrypted_limit = self
-            .config
-            .max_block_size
-            .checked_add(49)
-            .ok_or(StorageError::InvalidConfiguration(
-                "limite criptografico excedido",
-            ))?;
+        let encrypted_limit = self.config.max_block_size.checked_add(49).ok_or(
+            StorageError::InvalidConfiguration("limite criptografico excedido"),
+        )?;
         let block_id = self.write_payload(account, &encrypted, Some(&cas_key), encrypted_limit)?;
         self.bloom
             .lock()
