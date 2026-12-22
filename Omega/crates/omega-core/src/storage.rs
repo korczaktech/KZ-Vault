@@ -104,6 +104,7 @@ pub struct IntegrityReport {
     pub blocks_checked: usize,
     pub cas_entries_checked: usize,
     pub orphan_segments_removed: usize,
+    pub orphan_tail_segments_recovered: usize,
 }
 
 /// Armazenamento append-only com indice redb, CAS por conta e Bloom Filter.
@@ -117,6 +118,7 @@ pub struct Storage {
     write_lock: Mutex<()>,
     gc_gate: RwLock<()>,
     recovered_orphan_segments: usize,
+    recovered_tail_segments: usize,
 }
 
 impl Storage {
@@ -153,6 +155,7 @@ impl Storage {
         }
         let segments = SegmentManager::open(&root.join("packs"), config.max_segment_size)?;
         let recovered_orphan_segments = segments.remove_unreferenced(&index.segment_ids()?)?;
+        let recovered_tail_segments = segments.recover_unindexed_tails(&index.segment_ranges()?)?;
 
         let storage = Self {
             root,
@@ -164,6 +167,7 @@ impl Storage {
             write_lock: Mutex::new(()),
             gc_gate: RwLock::new(()),
             recovered_orphan_segments,
+            recovered_tail_segments,
         };
         storage.verify_integrity()?;
         Ok(storage)
@@ -472,6 +476,7 @@ impl Storage {
             blocks_checked,
             cas_entries_checked: cas_entries.len(),
             orphan_segments_removed: self.recovered_orphan_segments,
+            orphan_tail_segments_recovered: self.recovered_tail_segments,
         })
     }
 
