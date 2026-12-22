@@ -1995,20 +1995,12 @@ mod tests {
             "/api/v1/manifests/commit",
             serde_json::to_vec(&manifest).unwrap(),
         );
-        first.headers_mut().insert(
-            "idempotency-key",
-            "chave-idempotencia-0001".parse().unwrap(),
-        );
         let first_response = build_router(state.clone()).oneshot(first).await.unwrap();
         assert_eq!(first_response.status(), StatusCode::CREATED);
         let mut second = request(
             "POST",
             "/api/v1/manifests/commit",
             serde_json::to_vec(&manifest).unwrap(),
-        );
-        second.headers_mut().insert(
-            "idempotency-key",
-            "chave-idempotencia-0001".parse().unwrap(),
         );
         let second_response = build_router(state).oneshot(second).await.unwrap();
         assert_eq!(second_response.status(), StatusCode::OK);
@@ -2026,10 +2018,6 @@ mod tests {
             "POST",
             "/api/v1/manifests/commit",
             serde_json::to_vec(&manifest).unwrap(),
-        );
-        request.headers_mut().insert(
-            "idempotency-key",
-            "chave-idempotencia-0002".parse().unwrap(),
         );
         let response = build_router(state).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
