@@ -490,6 +490,23 @@ impl Storage {
         })
     }
 
+    /// Fecha o segmento atual antes de iniciar um ciclo administrativo de GC.
+    pub fn seal_active_segment(&self) -> Result<(), StorageError> {
+        let _gc_guard = self
+            .gc_gate
+            .write()
+            .map_err(|_| StorageError::Corrupt("trava exclusiva de GC envenenada".to_owned()))?;
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+        self.segments
+            .lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
+            .seal_active()?;
+        Ok(())
+    }
+
     /// Lista registros em segmentos fechados e antigos, para verificacao externa de referencias.
     pub fn garbage_collection_inventory(
         &self,
