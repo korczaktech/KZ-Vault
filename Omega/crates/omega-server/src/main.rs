@@ -18,7 +18,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use ed25519_dalek::{Signature, VerifyingKey};
+use ed25519_dalek::{Signature, SigningKey, VerifyingKey};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use omega_core::{AccountId, Storage, StorageConfig, StorageError, encrypted_content_id};
 use reqwest::Client;
@@ -34,7 +34,11 @@ struct AppConfig {
     jwt_issuer: String,
     jwt_audience: String,
     callback_url: String,
-    callback_authorization: Option<String>,
+    callback_token: String,
+    callback_application: String,
+    callback_version: String,
+    callback_key_id: String,
+    callback_signing_key: [u8; 32],
     data_dir: PathBuf,
     bind: SocketAddr,
     public_keys: HashMap<String, HashMap<String, String>>,
@@ -52,6 +56,18 @@ impl AppConfig {
         if !callback_url.starts_with("https://") && !callback_url.starts_with("http://127.0.0.1") {
             return Err("ALPHA_CORE_COMMIT_URL deve usar HTTPS (HTTP somente para loopback)".to_owned());
         }
+        let callback_token = std::env::var("ALPHA_CORE_TOKEN")
+            .map_err(|_| "ALPHA_CORE_TOKEN nao configurado".to_owned())?;
+        let callback_application = std::env::var("ALPHA_CORE_APPLICATION").unwrap_or_else(|_| "vault".to_owned());
+        let callback_version = std::env::var("ALPHA_CORE_VERSION").unwrap_or_else(|_| "1.0.0".to_owned());
+        let callback_key_id = std::env::var("ALPHA_CORE_KEY_ID")
+            .map_err(|_| "ALPHA_CORE_KEY_ID nao configurado".to_owned())?;
+        let signing_seed = std::env::var("ALPHA_CORE_SIGNING_SEED_BASE64")
+            .map_err(|_| "ALPHA_CORE_SIGNING_SEED_BASE64 nao configurado".to_owned())?;
+        let signing_seed = BASE64.decode(signing_seed)
+            .map_err(|_| "ALPHA_CORE_SIGNING_SEED_BASE64 invalido".to_owned())?;
+        let callback_signing_key: [u8; 32] = signing_seed.try_into()
+            .map_err(|_| "A semente Ed25519 do Omega deve conter 32 bytes".to_owned())?;
         let public_keys_json = std::env::var("OMEGA_PUBLIC_KEYS_JSON")
             .map_err(|_| "OMEGA_PUBLIC_KEYS_JSON nao configurado".to_owned())?;
         let public_keys = serde_json::from_str(&public_keys_json)
@@ -65,7 +81,11 @@ impl AppConfig {
             jwt_issuer: std::env::var("OMEGA_JWT_ISSUER").unwrap_or_else(|_| "korczaktech".to_owned()),
             jwt_audience: std::env::var("OMEGA_JWT_AUDIENCE").unwrap_or_else(|_| "alpha-core".to_owned()),
             callback_url,
-            callback_authorization: std::env::var("ALPHA_CORE_AUTHORIZATION").ok(),
+            callback_token,
+            callback_application,
+            callback_version,
+            callback_key_id,
+            callback_signing_key,
             data_dir: std::env::var("OMEGA_DATA_DIR").unwrap_or_else(|_| "./omega-data".to_owned()).into(),
             bind,
             public_keys,
@@ -629,17 +649,66 @@ fn schedule_delivery(state: AppState, commit: StoredCommit) {
 async fn deliver_commit(state: AppState, commit: StoredCommit) {
     let mut delay_seconds = 1_u64;
     loop {
-        let mut request = state.http.post(&state.config.callback_url).json(&serde_json::json!({
+        let payload = serde_json::json!({
             "account_id": commit.account,
             "idempotency_key": commit.idempotency_key,
             "manifest": commit.manifest,
             "manifest_hash": commit.manifest_hash,
             "created_at_unix": commit.created_at_unix
-        }));
-        if let Some(authorization) = &state.config.callback_authorization {
-            request = request.header(AUTHORIZATION, authorization);
-        }
-        match request.send().await {
+        });
+        let body = match serde_json::to_vec(&payload) {
+            Ok(body) => body,
+            Err(error) => {
+                eprintln!("Omega: nao foi possivel serializar callback: {error}");
+                return;
+            }
+        };
+        let url = match reqwest::Url::parse(&state.config.callback_url) {
+            Ok(url) => url,
+            Err(error) => {
+                eprintln!("Omega: URL do callback invalida: {error}");
+                return;
+            }
+        };
+        let path = match url.query() {
+            Some(query) => format!("{}?{query}", url.path()),
+            None => url.path().to_owned(),
+        };
+        let date = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |value| value.as_secs())
+            .to_string();
+        let nonce = Uuid::new_v4().simple().to_string();
+        let body_hash = hex::encode(Sha256::digest(&body));
+        let token_hash = hex::encode(Sha256::digest(state.config.callback_token.as_bytes()));
+        let canonical = format!(
+            "ALPHA-CORE-REQUEST-V1\nPOST\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            path,
+            state.config.callback_application,
+            state.config.callback_version,
+            state.config.callback_key_id,
+            date,
+            nonce,
+            token_hash,
+            body_hash
+        );
+        let signing_key = SigningKey::from_bytes(&state.config.callback_signing_key);
+        let signature = BASE64.encode(signing_key.sign(canonical.as_bytes()).to_bytes());
+        let response = state.http
+            .post(&state.config.callback_url)
+            .header(AUTHORIZATION, format!("Bearer {}", state.config.callback_token))
+            .header("x-aplicativo", &state.config.callback_application)
+            .header("x-versao-aplicativo", &state.config.callback_version)
+            .header("x-chave-id", &state.config.callback_key_id)
+            .header("x-data-assinatura", &date)
+            .header("x-nonce", &nonce)
+            .header("x-versao-assinatura", "1")
+            .header("x-assinatura", signature)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await;
+        match response {
             Ok(response) if response.status().is_success() => {
                 if let Err(error) = state.commits.mark_delivered(&commit) {
                     eprintln!("Omega: nao foi possivel confirmar callback: {error:?}");
@@ -723,7 +792,11 @@ mod tests {
             jwt_issuer: "korczaktech".to_owned(),
             jwt_audience: "alpha-core".to_owned(),
             callback_url: String::new(),
-            callback_authorization: None,
+            callback_token: String::new(),
+            callback_application: "vault".to_owned(),
+            callback_version: "1.0.0".to_owned(),
+            callback_key_id: "omega-test-key".to_owned(),
+            callback_signing_key: [9_u8; 32],
             data_dir: directory.to_path_buf(),
             bind: "127.0.0.1:0".parse().unwrap(),
             public_keys: HashMap::from([(
