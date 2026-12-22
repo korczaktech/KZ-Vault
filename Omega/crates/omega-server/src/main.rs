@@ -1202,6 +1202,7 @@ async fn probe(
     Extension(identity): Extension<AuthenticatedAccount>,
     Json(request): Json<ProbeRequest>,
 ) -> Response {
+    let _gc_guard = state.gc_lock.lock().await;
     if request.chunks.is_empty() || request.chunks.len() > 512 {
         return error_response(
             StatusCode::BAD_REQUEST,
@@ -1295,7 +1296,9 @@ async fn upload_chunk(
                     return error_response(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "protecao_upload_indisponivel",
-                        format!("Chunk persistido, mas a proteção transitória não pôde ser gravada: {error}"),
+                        format!(
+                            "Chunk persistido, mas a proteção transitória não pôde ser gravada: {error}"
+                        ),
                     );
                 }
             };
@@ -1548,9 +1551,11 @@ async fn acquire_lease(
     Json(request): Json<LeaseRequest>,
 ) -> Response {
     let _gc_guard = state.gc_lock.lock().await;
-    if request.cas_ids.iter().any(|cas| {
-        cas.len() != 64 || !cas.bytes().all(|byte| byte.is_ascii_hexdigit())
-    }) {
+    if request
+        .cas_ids
+        .iter()
+        .any(|cas| cas.len() != 64 || !cas.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
         return error_response(
             StatusCode::BAD_REQUEST,
             "cas_invalido",
