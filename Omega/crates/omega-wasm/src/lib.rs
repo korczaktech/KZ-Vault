@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
 
 use omega_core::{
-    AccountId, AccountMasterKey, ChunkingConfig, decrypt_chunk, encrypt_chunk, split_content,
+    AccountId, AccountMasterKey, ChunkingConfig, content_id, decrypt_chunk, encrypt_chunk,
+    split_content,
 };
 use wasm_bindgen::prelude::*;
 
@@ -10,6 +11,19 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub fn versao_estrutural() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
+}
+
+/// Deriva o identificador CAS no cliente antes de consultar o armazenamento.
+#[wasm_bindgen]
+pub fn identificador_cas(
+    id_conta: &str,
+    chave_mestra: &[u8],
+    conteudo: &[u8],
+) -> Result<Vec<u8>, JsValue> {
+    let account = AccountId::new(id_conta).map_err(JsValue::from_str)?;
+    let key = AccountMasterKey::from_slice(chave_mestra)
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    Ok(content_id(&account, &key, conteudo).to_vec())
 }
 
 /// Cifra um chunk no cliente usando a chave mestra da conta.
@@ -165,8 +179,19 @@ impl SessaoChunking {
 
 #[cfg(test)]
 mod tests {
-    use super::{SessaoChunking, versao_estrutural};
+    use super::{SessaoChunking, cifrar_chunk, identificador_cas, versao_estrutural};
     use omega_core::{ChunkingConfig, split_content};
+
+    #[test]
+    fn identificador_cas_wasm_corresponde_ao_cabecalho_cifrado() {
+        let key = [0x42_u8; 32];
+        let plaintext = b"conteudo cliente";
+        let identifier = identificador_cas("conta-teste", &key, plaintext)
+            .expect("identificador CAS");
+        let encrypted = cifrar_chunk("conta-teste", &key, plaintext)
+            .expect("chunk cifrado");
+        assert_eq!(identifier.as_slice(), &encrypted[1..33]);
+    }
 
     #[test]
     fn sessao_incremental_reproduz_limites_do_arquivo() {

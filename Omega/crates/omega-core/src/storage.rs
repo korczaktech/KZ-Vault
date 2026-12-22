@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use crate::bloom::BloomFilter;
 use crate::chunking::{ChunkingConfig, stream_content};
-use crate::crypto::{AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypt_chunk};
+use crate::crypto::{AccountMasterKey, CryptoError, content_id, decrypt_chunk, encrypted_content_id, encrypt_chunk};
 use crate::index::{IndexEntry, PersistentIndex};
 use crate::packfile::{RECORD_HEADER_SIZE, RECORD_MAGIC, RECORD_VERSION, SegmentManager};
 use crate::{AccountId, BlockId};
@@ -157,6 +157,50 @@ impl Storage {
             .lock()
             .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
         self.write_payload(account, payload, None, self.config.max_block_size)
+    }
+
+    /// Persiste um payload ja cifrado pelo cliente WASM, sem receber sua chave mestra.
+    ///
+    /// O identificador CAS e extraido do cabecalho autenticado do formato Omega.
+    /// A autenticidade AEAD e verificada pelo cliente ao decifrar; o motor mantem
+    /// o payload opaco e o associa ao namespace da conta.
+    ///
+    /// # Errors
+    ///
+    /// Retorna erro para formato/versao invalidos, limites, disco ou indice.
+    pub fn put_encrypted_payload(
+        &self,
+        account: &AccountId,
+        encrypted_payload: &[u8],
+    ) -> Result<BlockId, StorageError> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+        let identifier = encrypted_content_id(encrypted_payload)?;
+        let cas_key = make_cas_key(account, &identifier);
+        let bloom_might_contain = self
+            .bloom
+            .lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
+            .contains(&cas_key);
+
+        if bloom_might_contain {
+            if let Some(block_id) = self.index.get_cas(&cas_key)? {
+                return Ok(block_id);
+            }
+        }
+
+        let encrypted_limit = self.config.max_block_size.checked_add(49).ok_or(
+            StorageError::InvalidConfiguration("limite criptografico excedido"),
+        )?;
+        let block_id =
+            self.write_payload(account, encrypted_payload, Some(&cas_key), encrypted_limit)?;
+        self.bloom
+            .lock()
+            .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))?
+            .insert(&cas_key);
+        Ok(block_id)
     }
 
     /// Cifra e persiste um chunk, reutilizando o bloco CAS quando ele ja existe.
@@ -545,7 +589,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{Storage, StorageConfig, StorageError};
-    use crate::{AccountId, AccountMasterKey, ChunkingConfig};
+    use crate::{AccountId, AccountMasterKey, ChunkingConfig, decrypt_chunk, encrypt_chunk};
 
     fn account() -> AccountId {
         AccountId::new("conta-teste").expect("conta valida")
@@ -887,6 +931,47 @@ mod tests {
             storage.get(&account(), second).expect("segundo lido"),
             b"mesmo conteudo"
         );
+    }
+
+    #[test]
+    fn persiste_payload_cifrado_pelo_cliente_sem_receber_chave() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let master = master_key();
+        let plaintext = b"cifrado no cliente";
+        let encrypted = encrypt_chunk(&account(), &master, plaintext).expect("cifragem no cliente");
+
+        let first = storage
+            .put_encrypted_payload(&account(), &encrypted)
+            .expect("payload cifrado persistido");
+        let second = storage
+            .put_encrypted_payload(&account(), &encrypted)
+            .expect("CAS reutilizado");
+
+        assert_eq!(first, second);
+        assert_eq!(storage.get(&account(), first).expect("payload bruto"), encrypted);
+        assert_ne!(storage.get(&account(), first).expect("payload bruto"), plaintext);
+        assert_eq!(
+            decrypt_chunk(&account(), &master, &encrypted).expect("decifragem no cliente"),
+            plaintext
+        );
+        assert_eq!(storage.segment_count().expect("segmentos"), 1);
+    }
+
+    #[test]
+    fn rejeita_payload_cifrado_com_formato_invalido() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        assert!(matches!(
+            storage.put_encrypted_payload(&account(), &[1_u8; 48]),
+            Err(StorageError::Crypto(CryptoError::InvalidFormat))
+        ));
+        assert!(matches!(
+            storage.put_encrypted_payload(&account(), &[0_u8; 49]),
+            Err(StorageError::Crypto(CryptoError::UnsupportedVersion))
+        ));
     }
 
     #[test]

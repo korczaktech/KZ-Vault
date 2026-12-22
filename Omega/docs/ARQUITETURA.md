@@ -88,7 +88,9 @@ O Bloom Filter e um indice probabilistico auxiliar sobre as chaves CAS:
 
 ### Interface WebAssembly
 
-O cliente WASM expoe cifragem, decifragem autenticada e calculo de limites FastCDC. As funcoes criptograficas recebem o identificador da conta e a chave mestra; a chave e passada pelo chamador e nao e armazenada no modulo.
+O cliente WASM expoe derivacao do identificador CAS, cifragem e decifragem autenticada. `SessaoChunking` recebe fragmentos de `File.stream()` em chamadas sucessivas e devolve somente limites estaveis; o buffer interno e limitado a duas vezes `max_size`. O cliente usa os offsets para obter cada `File.slice()` e chama `cifrar_chunk` antes do envio. A chave mestra e passada pelo chamador e nao e armazenada no modulo.
+
+O armazenamento oferece `put_encrypted_payload`, que recebe o payload ja cifrado pelo WASM, extrai o identificador CAS do cabecalho e persiste os bytes opacos sem receber a chave mestra nem o plaintext. A autenticacao AEAD e validada pelo cliente na decifragem. `put_encrypted_chunk` permanece como caminho interno/conveniente para clientes que fornecem plaintext diretamente.
 
 ## Consistencia de escrita
 

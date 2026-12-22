@@ -88,6 +88,19 @@ pub fn content_id(
     )
 }
 
+/// Extrai o identificador CAS de um payload cifrado sem conhecer a chave mestra.
+pub fn encrypted_content_id(encrypted: &[u8]) -> Result<[u8; 32], CryptoError> {
+    if encrypted.len() < HEADER_SIZE + TAG_SIZE {
+        return Err(CryptoError::InvalidFormat);
+    }
+    if encrypted[0] != FORMAT_VERSION {
+        return Err(CryptoError::UnsupportedVersion);
+    }
+    encrypted[1..HEADER_SIZE]
+        .try_into()
+        .map_err(|_| CryptoError::InvalidFormat)
+}
+
 /// Cifra um chunk no formato versionado do Omega.
 ///
 /// A chamada deve ocorrer somente depois de consultar o CAS da conta. Um CAS
