@@ -26,10 +26,13 @@ jobs:
       run:
         working-directory: Omega
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Download source
+        working-directory: ${{ github.workspace }}
+        env:
+          SOURCE_REF: ${{ github.sha }}
+        run: |
+          curl --fail --location --retry 3 "https://codeload.github.com/korczaktech/KZ-Vault/tar.gz/${SOURCE_REF}" --output /tmp/omega-source.tar.gz
+          tar -xzf /tmp/omega-source.tar.gz --strip-components=1 -C "${GITHUB_WORKSPACE}"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.85.1
@@ -57,10 +60,13 @@ jobs:
       run:
         working-directory: Omega
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: main
+      - name: Download source
+        working-directory: ${{ github.workspace }}
+        env:
+          SOURCE_REF: ${{ github.sha }}
+        run: |
+          curl --fail --location --retry 3 "https://codeload.github.com/korczaktech/KZ-Vault/tar.gz/${SOURCE_REF}" --output /tmp/omega-source.tar.gz
+          tar -xzf /tmp/omega-source.tar.gz --strip-components=1 -C "${GITHUB_WORKSPACE}"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.85.1
