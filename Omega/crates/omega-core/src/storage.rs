@@ -173,6 +173,7 @@ impl Storage {
                     StorageError::Io(error)
                 }
             })?;
+        clear_gc_tombstones(&root)?;
         let cas_count = index.cas_count()?;
         let cas_fingerprint = index.cas_fingerprint()?;
         let (bloom, rebuilt) = match BloomFilter::load(&bloom_path, cas_count, &cas_fingerprint)? {
@@ -676,6 +677,17 @@ impl Storage {
                 "GC recebeu segmento sem inventario completo".to_owned(),
             ));
         }
+        let tombstone_dir = self.root.join("gc-tombstones");
+        fs::create_dir_all(&tombstone_dir)?;
+        for segment_id in segment_ids {
+            let marker = tombstone_dir.join(format!("{segment_id:016x}.delete"));
+            let mut file = OpenOptions::new().write(true).create_new(true).open(&marker)
+                .or_else(|error| if error.kind() == io::ErrorKind::AlreadyExists { OpenOptions::new().write(true).truncate(true).open(&marker) } else { Err(error) })?;
+            file.write_all(b"omega-gc-delete-v1")?;
+            file.sync_all()?;
+        }
+        File::open(&tombstone_dir)?.sync_all()?;
+
         let removed = self.index.remove_segments(segment_ids)?;
         let remaining_cas = self.index.cas_keys()?;
         let rebuilt = BloomFilter::from_keys(&remaining_cas);
@@ -689,6 +701,8 @@ impl Storage {
             .lock()
             .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?;
         packs.remove_unreferenced(&self.index.segment_ids()?)?;
+        drop(packs);
+        clear_gc_tombstones(&self.root)?;
         Ok(removed)
     }
 
@@ -867,6 +881,21 @@ impl Storage {
     }
 }
 
+fn clear_gc_tombstones(root: &Path) -> Result<(), StorageError> {
+    let directory = root.join("gc-tombstones");
+    if !directory.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(&directory)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    File::open(&directory)?.sync_all()?;
+    Ok(())
+}
+
 fn rebuild_index_from_packfiles(
     directory: &Path,
     index: &PersistentIndex,
@@ -902,6 +931,11 @@ fn rebuild_index_from_packfiles(
             .and_then(|value| value.strip_suffix(".pack"))
             .and_then(|id| u64::from_str_radix(id, 16).ok())
             .ok_or_else(|| StorageError::Corrupt("nome de segmento invalido".to_owned()))?;
+        let tombstone = directory.parent().unwrap_or(directory).join("gc-tombstones")
+            .join(format!("{segment_id:016x}.delete"));
+        if tombstone.exists() {
+            continue;
+        }
         let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
         let segment_length = file.metadata()?.len();
         let mut offset = 0_u64;
