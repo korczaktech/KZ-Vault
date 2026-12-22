@@ -80,7 +80,7 @@ Antes de gravar o commit, Omega consulta o indice CAS autoritativo para cada chu
 
 A chave de idempotencia e isolada por conta. Repetir a mesma chave e o mesmo manifesto retorna o commit existente; reutilizar a chave com outro manifesto retorna HTTP 409 `idempotency_conflict`.
 
-O registro do commit e gravado atomicamente em `OMEGA_DATA_DIR/commits`. Ele tambem funciona como outbox duravel: callbacks ainda nao confirmados sao retomados depois de reiniciar o processo.
+O registro do commit e gravado atomicamente em `OMEGA_DATA_DIR/commits`. Ele tambem funciona como outbox duravel: callbacks ainda nao confirmados sao retomados depois de reiniciar o processo. A resposta informa `callback_pendente`, `callback_bloqueado` e, quando aplicavel, `callback_erro`.
 
 ## Callback Alpha Core
 
@@ -98,7 +98,7 @@ O callback e assinado com o mesmo protocolo Ed25519 do Alpha Core e inclui:
 
 O Alpha Core persiste o manifesto na colecao `commits_omega`, com indice unico por conta e chave de idempotencia. Repeticoes com o mesmo hash sao aceitas; a mesma chave com hash diferente retorna 409.
 
-Falhas de rede, HTTP 429 e respostas 5xx sao repetidas com backoff exponencial de 1, 2, 4, 8, 16, 32 e no maximo 60 segundos. O registro so e marcado como entregue depois de uma resposta 2xx. `POST /api/v1/commits/{key}/notify` permite ao cliente antecipar uma tentativa; o callback do servidor continua sendo a garantia duravel.
+Falhas de rede, HTTP 408, 425, 429 e respostas 5xx sao repetidas com backoff exponencial de 1, 2, 4, 8, 16, 32 e no maximo 60 segundos. Respostas 4xx permanentes bloqueiam o registro e preservam o erro para diagnostico. Depois de corrigir credencial ou configuracao, `POST /api/v1/commits/{key}/notify` limpa o bloqueio e reativa a tentativa. O registro so e marcado como entregue depois de uma resposta 2xx.
 
 ## Configuracao do servidor Omega
 
