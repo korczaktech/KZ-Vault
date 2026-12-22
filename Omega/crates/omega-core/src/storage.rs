@@ -686,7 +686,7 @@ mod tests {
             .expect("armazenamento aberto");
         let first_key = master_key();
         let second_account = AccountId::new("outra-conta").expect("conta valida");
-        let second_key = AccountMasterKey::new([0x24_u8; 32]);
+        let second_key = master_key();
 
         let first = storage
             .put_encrypted_chunk(&account(), &first_key, b"mesmo conteudo")
