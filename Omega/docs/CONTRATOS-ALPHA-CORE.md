@@ -64,6 +64,6 @@ O Alpha Core grava em `commits_omega` com indice unico composto por `account_id`
 
 A configuracao do Omega precisa conter um JWT de servico com `gateway:acessar`, `omega:commit:all` e `omega:auth:validate`, mais uma chave privada Ed25519 cuja chave publica esteja registrada para o aplicativo `vault` no Alpha Core. O token e emitido por `POST /api/v1/privado/armazenamento/servico/token`, protegido por sessao de fundador e `identidade:gerenciar`. A identidade de servico nao deve ser a chave privada de um usuario final.
 
-Omega valida assinaturas de clientes localmente e consulta `POST /api/v1/gateway/introspect` para verificar JWT, emissor, audiencia, expiracao, versao permitida, chave cadastrada e revogacao. O segredo HS256 permanece exclusivamente no Alpha Core; o cache de introspeccao no Omega tem TTL maximo de 30 segundos.
+O cliente WASM assina cada chamada com `assinar_requisicao`, usando a semente Ed25519 do aplicativo, o JWT, o hash do corpo e um nonce criptografico. Omega valida a assinatura localmente e consulta `POST /api/v1/gateway/introspect` para verificar JWT, emissor, audiencia, expiracao, versao permitida, chave cadastrada e revogacao. O segredo HS256 permanece exclusivamente no Alpha Core; o cache de introspeccao no Omega tem TTL maximo de 30 segundos.
 
 A especificacao HTTP completa, incluindo rotas, payloads, codigos e variaveis de ambiente, esta em [PROTOCOLO-HTTP.md](PROTOCOLO-HTTP.md).
