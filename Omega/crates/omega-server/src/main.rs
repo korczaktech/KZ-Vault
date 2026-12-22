@@ -212,6 +212,31 @@ struct FileManifest {
     chunks: Vec<ManifestChunk>,
 }
 
+fn serializar_manifesto_canonico(manifest: &FileManifest) -> Result<Vec<u8>, StoreError> {
+    let value =
+        serde_json::to_value(manifest).map_err(|error| StoreError::Io(error.to_string()))?;
+    let canonical = canonicalizar_json(&value);
+    serde_json::to_vec(&canonical).map_err(|error| StoreError::Io(error.to_string()))
+}
+
+fn canonicalizar_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(object) => {
+            let mut keys = object.keys().collect::<Vec<_>>();
+            keys.sort_unstable();
+            let mut canonical = serde_json::Map::new();
+            for key in keys {
+                canonical.insert(key.clone(), canonicalizar_json(&object[key]));
+            }
+            serde_json::Value::Object(canonical)
+        }
+        serde_json::Value::Array(values) => serde_json::Value::Array(
+            values.iter().map(canonicalizar_json).collect(),
+        ),
+        value => value.clone(),
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct StoredCommit {
     account: String,
@@ -257,8 +282,7 @@ impl CommitStore {
             .lock
             .lock()
             .map_err(|_| StoreError::Io("trava de commits indisponivel".to_owned()))?;
-        let serialized =
-            serde_json::to_vec(&manifest).map_err(|error| StoreError::Io(error.to_string()))?;
+        let serialized = serializar_manifesto_canonico(&manifest)?;
         let manifest_hash = blake3::hash(&serialized).to_hex().to_string();
         let path = self.path_for(account, key);
         if path.exists() {
@@ -673,7 +697,11 @@ async fn authenticate(request: Request<Body>, next: Next) -> Response {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |value| value.as_secs());
-    let cached = match obter_identidade_cache(&state, &token_hash, now) {
+    let cache_key = format!(
+        "{}:{}:{}:{}",
+        token_hash, contexto.application, contexto.version, contexto.key_id
+    );
+    let cached = match obter_identidade_cache(&state, &cache_key, now) {
         Ok(cached) => cached,
         Err(response) => return response,
     };
@@ -690,7 +718,7 @@ async fn authenticate(request: Request<Body>, next: Next) -> Response {
         {
             Ok(identity) => {
                 if let Err(response) =
-                    guardar_identidade_cache(&state, token_hash, identity.clone())
+                    guardar_identidade_cache(&state, cache_key.clone(), identity.clone())
                 {
                     return response;
                 }
@@ -1773,6 +1801,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[test]
+    fn manifesto_tem_hash_canonico_compativel_com_json_recebido_pelo_alpha_core() {
+        let manifest = FileManifest {
+            file_id: "arquivo-canonico".to_owned(),
+            file_name: "documento.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 7,
+            chunks: vec![ManifestChunk {
+                cas_id: "a".repeat(64),
+                offset: 0,
+                length: 7,
+            }],
+        };
+        let serialized = serializar_manifesto_canonico(&manifest).unwrap();
+        let value = serde_json::to_value(&manifest).unwrap();
+        let recebido_pelo_alpha = serde_json::to_vec(&canonicalizar_json(&value)).unwrap();
+        assert_eq!(serialized, recebido_pelo_alpha);
+        assert_eq!(
+            String::from_utf8(serialized).unwrap(),
+            format!(
+                "{{\\"chunks\\":[{{\\"cas_id\\":\\"{}\\",\\"length\\":7,\\"offset\\":0}}],\\"content_type\\":\\"application/octet-stream\\",\\"file_id\\":\\"arquivo-canonico\\",\\"file_name\\":\\"documento.bin\\",\\"size\\":7}}",
+                "a".repeat(64)
+            )
+        );
     }
 
     #[test]
