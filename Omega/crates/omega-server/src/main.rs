@@ -641,7 +641,8 @@ async fn authenticate(request: Request<Body>, next: Next) -> Response {
     let cached = match cached {
         Some(identity) => identity,
         None => {
-            let introspection = introspect_client_token(&state, &token, &application, &version, &key_id);
+            let introspection =
+                introspect_client_token(&state, &token, &application, &version, &key_id);
             assert_send(&introspection);
             match introspection.await {
                 Ok(identity) => {
