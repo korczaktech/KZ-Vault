@@ -41,7 +41,6 @@ struct AppConfig {
     jwt_issuer: String,
     #[cfg(test)]
     jwt_audience: String,
-    #[allow(dead_code)]
     introspection_url: String,
     callback_url: String,
     gc_verify_url: String,
@@ -193,7 +192,6 @@ struct IntrospectionResponse {
 
 enum IntrospectionError {
     Rejected,
-    #[allow(dead_code)]
     Unavailable(String),
 }
 
@@ -534,6 +532,19 @@ impl LeaseStore {
         Ok(true)
     }
 
+    fn quarantine_corrupt(&self, path: &Path) -> Result<PathBuf, String> {
+        let mut destination = path.with_extension("corrupt");
+        if destination.exists() {
+            destination = path.with_extension(format!("{}.corrupt", Uuid::new_v4()));
+        }
+        fs::rename(path, &destination).map_err(|error| error.to_string())?;
+        File::open(&self.root)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| error.to_string())?;
+        tracing::warn!(lease_path = %path.display(), quarantine_path = %destination.display(), "arquivo de lease corrompido movido para quarentena");
+        Ok(destination)
+    }
+
     fn active_pairs(&self) -> Result<HashSet<(String, String)>, String> {
         let _guard = self
             .lock
@@ -552,8 +563,13 @@ impl LeaseStore {
             {
                 continue;
             }
-            let lease: LeaseRecord =
-                read_json(&entry.path()).map_err(|error| format!("{error:?}"))?;
+            let lease: LeaseRecord = match read_json(&entry.path()) {
+                Ok(lease) => lease,
+                Err(error) => {
+                    let quarantined = self.quarantine_corrupt(&entry.path())?;
+                    return Err(format!("lease corrompida em quarentena ({}): {error:?}; GC bloqueado ate reconciliacao", quarantined.display()));
+                }
+            };
             if lease.expires_at_unix > now {
                 for cas in lease.cas_ids {
                     active.insert((lease.account.clone(), cas));
@@ -590,8 +606,14 @@ impl LeaseStore {
             {
                 continue;
             }
-            let lease: LeaseRecord =
-                read_json(&entry.path()).map_err(|error| format!("{error:?}"))?;
+            let lease: LeaseRecord = match read_json(&entry.path()) {
+                Ok(lease) => lease,
+                Err(error) => {
+                    self.quarantine_corrupt(&entry.path())?;
+                    tracing::warn!(error = ?error, "lease truncada ou corrompida foi isolada durante a reconciliacao");
+                    continue;
+                }
+            };
             if lease.expires_at_unix <= now {
                 fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
                 removed += 1;
@@ -613,19 +635,16 @@ async fn sweep_expired_leases(state: AppState) {
         interval.tick().await;
         match state.leases.remove_expired() {
             Ok(removed) if removed > 0 => {
-                tracing_placeholder_lease_sweep(removed);
+                tracing::info!(removed, "leases expiradas removidas");
             }
             Ok(_) => {}
             Err(error) => {
-                eprintln!("Omega: falha ao expirar leases: {error}");
+                tracing::error!(error = %error, "falha ao expirar leases");
             }
         }
     }
 }
 
-fn tracing_placeholder_lease_sweep(removed: usize) {
-    eprintln!("Omega: {removed} leases expirados removidos");
-}
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now()
@@ -1027,7 +1046,7 @@ async fn authenticate(request: Request<Body>, next: Next) -> Response {
                 );
             }
             Err(IntrospectionError::Unavailable(message)) => {
-                eprintln!("Omega: introspeccao Alpha Core indisponivel: {message}");
+                tracing::warn!(error = %message, "introspeccao Alpha Core indisponivel");
                 return error_response(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "alpha_core_indisponivel",

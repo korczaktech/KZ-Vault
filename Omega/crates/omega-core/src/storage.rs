@@ -742,6 +742,7 @@ impl Storage {
             .bloom
             .lock()
             .map_err(|_| StorageError::Corrupt("Bloom Filter bloqueado".to_owned()))? = rebuilt;
+        self.trigger_gc_failpoint(3)?;
         let packs = self
             .segments
             .lock()
@@ -978,6 +979,13 @@ impl Storage {
     #[cfg(test)]
     pub(crate) fn set_gc_failpoint(&self, stage: usize) {
         self.failpoint.store(stage, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_remove_fail_after(&self, count: usize) {
+        if let Ok(segments) = self.segments.lock() {
+            segments.set_remove_fail_after(count);
+        }
     }
 
     fn trigger_gc_failpoint(&self, stage: usize) -> Result<(), StorageError> {
@@ -2281,7 +2289,7 @@ mod tests {
 
     #[test]
     fn gc_interrompido_preserva_ou_conclui_remocao_de_forma_deterministica() {
-        for stage in [1_usize, 2, 4] {
+        for stage in [1_usize, 2, 3, 4] {
             let directory = tempdir().expect("diretorio temporario");
             let account = account();
             let encrypted = encrypt_chunk(&account, &master_key(), b"janela de crash gc").unwrap();
@@ -2339,14 +2347,13 @@ mod tests {
                 (account.as_str().to_owned(), hex::encode(first_id)),
                 (account.as_str().to_owned(), hex::encode(second_id)),
             ]);
-            crate::packfile::set_remove_fail_after(1);
+            storage.set_remove_fail_after(1);
             assert!(
                 storage
                     .collect_unreferenced_segments(&segments, &verified)
                     .is_err()
             );
         }
-        crate::packfile::set_remove_fail_after(0);
         let recovered = Storage::open(directory.path(), config).unwrap();
         assert!(!recovered.contains_cas(&account, &first_id).unwrap());
         assert!(!recovered.contains_cas(&account, &second_id).unwrap());

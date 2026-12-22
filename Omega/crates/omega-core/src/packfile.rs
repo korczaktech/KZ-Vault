@@ -4,14 +4,6 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(test)]
-static REMOVE_FAIL_AFTER: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(test)]
-pub(crate) fn set_remove_fail_after(count: usize) {
-    REMOVE_FAIL_AFTER.store(count, Ordering::SeqCst);
-}
-
 pub(crate) const RECORD_MAGIC: &[u8; 4] = b"OMGP";
 pub(crate) const LEGACY_RECORD_VERSION: u8 = 1;
 pub(crate) const RECORD_VERSION: u8 = 2;
@@ -23,6 +15,8 @@ pub(crate) struct SegmentManager {
     max_segment_size: u64,
     next_id: u64,
     active: Option<ActiveSegment>,
+    #[cfg(test)]
+    remove_fail_after: AtomicUsize,
 }
 
 struct ActiveSegment {
@@ -64,6 +58,8 @@ impl SegmentManager {
             max_segment_size,
             next_id,
             active: None,
+            #[cfg(test)]
+            remove_fail_after: AtomicUsize::new(0),
         })
     }
 
@@ -112,6 +108,11 @@ impl SegmentManager {
         Ok((segment.id, offset))
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_remove_fail_after(&self, count: usize) {
+        self.remove_fail_after.store(count, Ordering::SeqCst);
+    }
+
     pub(crate) fn seal_active(&mut self) -> io::Result<()> {
         if let Some(segment) = self.active.take() {
             segment.file.sync_all()?;
@@ -139,10 +140,10 @@ impl SegmentManager {
                     fs::remove_file(entry.path())?;
                     removed += 1;
                     #[cfg(test)]
-                    if REMOVE_FAIL_AFTER.load(Ordering::SeqCst) > 0
-                        && REMOVE_FAIL_AFTER.fetch_sub(1, Ordering::SeqCst) == 1
+                    if self.remove_fail_after.load(Ordering::SeqCst) > 0
+                        && self.remove_fail_after.fetch_sub(1, Ordering::SeqCst) == 1
                     {
-                        REMOVE_FAIL_AFTER.store(0, Ordering::SeqCst);
+                        self.remove_fail_after.store(0, Ordering::SeqCst);
                         return Err(io::Error::other(
                             "falha injetada durante remocao fisica de packfile",
                         ));
