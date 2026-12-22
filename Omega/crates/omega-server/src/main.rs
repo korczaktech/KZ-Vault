@@ -1633,12 +1633,26 @@ mod tests {
             .to_string();
         let body_hash = hex::encode(Sha256::digest(&body));
         let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
-        let canonical = format!(
-            "ALPHA-CORE-REQUEST-V1\n{method}\n{uri}\n{application}\n{version}\n{key_id}\n{date}\n{nonce}\n{token_hash}\n{body_hash}"
-        );
+        let idempotency_key = (uri == "/api/v1/manifests/commit")
+            .then_some("idempotency-test-key-0001");
+        let (signature_version, canonical) = if let Some(key) = idempotency_key {
+            (
+                "2",
+                format!(
+                    "ALPHA-CORE-REQUEST-V2\n{method}\n{uri}\n{application}\n{version}\n{key_id}\n{date}\n{nonce}\n{key}\n{token_hash}\n{body_hash}"
+                ),
+            )
+        } else {
+            (
+                "1",
+                format!(
+                    "ALPHA-CORE-REQUEST-V1\n{method}\n{uri}\n{application}\n{version}\n{key_id}\n{date}\n{nonce}\n{token_hash}\n{body_hash}"
+                ),
+            )
+        };
         let signing_key = SigningKey::from_bytes(&[8_u8; 32]);
         let signature = BASE64.encode(signing_key.sign(canonical.as_bytes()).to_bytes());
-        Request::builder()
+        let mut builder = Request::builder()
             .method(method)
             .uri(uri)
             .header(AUTHORIZATION, format!("Bearer {token}"))
@@ -1647,11 +1661,13 @@ mod tests {
             .header("x-chave-id", key_id)
             .header("x-data-assinatura", date)
             .header("x-nonce", nonce)
-            .header("x-versao-assinatura", "1")
+            .header("x-versao-assinatura", signature_version)
             .header("x-assinatura", signature)
-            .header("content-type", content_type)
-            .body(Body::from(body))
-            .unwrap()
+            .header("content-type", content_type);
+        if let Some(key) = idempotency_key {
+            builder = builder.header("Idempotency-Key", key);
+        }
+        builder.body(Body::from(body)).unwrap()
     }
 
     #[tokio::test]
