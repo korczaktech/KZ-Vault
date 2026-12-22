@@ -137,3 +137,18 @@ Todos os inteiros multibyte usam big-endian. O checksum cobre o payload persisti
 ## Itens fora das Fases 1 e 2
 
 API HTTP, manifestos, validacao de arquivos, `409 MissingChunks`, commit idempotente, callback Alpha Core, leases, GC, HTTP Range, zero-copy, Erasure Coding e redundancia multi-no pertencem as fases posteriores.
+
+
+## Fase 3 — Protocolo e integracao
+
+O servidor Axum expoe as rotas documentadas em `PROTOCOLO-HTTP.md`. Todas as rotas de dados exigem JWT HS256 do Alpha Core e assinatura Ed25519 no formato `ALPHA-CORE-REQUEST-V1`; o sujeito autenticado define o namespace da conta. O servidor valida assinatura, emissor, audiencia, expiracao, identificador de chave, permissao e nonce. Chaves publicas sao carregadas de `OMEGA_PUBLIC_KEYS_JSON`.
+
+O envio recebe exclusivamente payload cifrado pelo WASM. O cliente calcula o CAS, consulta `POST /api/v1/chunks/probe` e envia somente os payloads ausentes por `PUT /api/v1/chunks/{cas_id}`. A leitura por CAS devolve ciphertext opaco.
+
+O manifesto exige chunks ordenados e contiguos, comprimento positivo e tamanho total consistente. Cada CAS e confirmado no indice redb autoritativo antes do commit. Um CAS ausente, inclusive em caso de falso positivo Bloom, produz `409 missing_chunks` com os identificadores faltantes.
+
+O commit e persistido atomicamente por conta e `Idempotency-Key`. Uma repeticao identica retorna o registro original; uma chave reutilizada com manifesto divergente retorna 409. O registro pendente tambem funciona como outbox duravel.
+
+Depois da persistencia local, o callback assinado e enviado ao Alpha Core em `POST /api/v1/armazenamento/commits`. O Alpha Core armazena metadados em `commits_omega` com indice unico por conta e chave. O worker do Omega repete falhas de rede, 429 e 5xx com backoff exponencial limitado a 60 segundos; o estado de entrega e persistido para retomada apos reinicializacao. O cliente pode chamar `POST /api/v1/commits/{key}/notify` para antecipar uma tentativa.
+
+A identidade de servico do callback usa chave Ed25519 propria, registrada no Alpha Core, e JWT com `gateway:acessar` e `omega:commit:all`. O manifesto e metadados atravessam o Control Plane; os bytes dos chunks e as chaves mestras nao.
