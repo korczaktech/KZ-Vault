@@ -26,7 +26,16 @@ pub struct Chunk {
 }
 
 fn validate_config(config: ChunkingConfig) -> Result<(), &'static str> {
-    validate_config(config)?;
+    if config.min_size == 0
+        || config.min_size > config.average_size
+        || config.average_size > config.max_size
+        || config.max_size > u32::MAX as usize
+        || config.min_size % 2 != 0
+        || config.average_size % 2 != 0
+        || config.max_size % 2 != 0
+    {
+        return Err("limites FastCDC invalidos");
+    }
     Ok(())
 }
 
@@ -48,16 +57,7 @@ pub fn stream_content<R: Read>(
 ///
 /// Retorna erro se os limites nao forem validos ou excederem o tamanho do arquivo.
 pub fn split_content(content: &[u8], config: ChunkingConfig) -> Result<Vec<Chunk>, &'static str> {
-    if config.min_size == 0
-        || config.min_size > config.average_size
-        || config.average_size > config.max_size
-        || config.max_size > u32::MAX as usize
-        || config.min_size % 2 != 0
-        || config.average_size % 2 != 0
-        || config.max_size % 2 != 0
-    {
-        return Err("limites FastCDC invalidos");
-    }
+    validate_config(config)?;
     if content.is_empty() {
         return Ok(Vec::new());
     }
