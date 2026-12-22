@@ -1702,6 +1702,80 @@ mod tests {
         );
     }
 
+
+    #[tokio::test]
+    async fn assinatura_v2_impede_alteracao_do_idempotency_key() {
+        use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let signing_key = SigningKey::from_bytes(&[8_u8; 32]);
+        let agora = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let token = encode(
+            &Header::new(Algorithm::HS256),
+            &serde_json::json!({
+                "sub": "conta-v2",
+                "app": "vault",
+                "chave_id": "vault-test-key",
+                "permissoes": ["omega:acessar"],
+                "exp": agora + 600,
+                "iss": "korczaktech",
+                "aud": "alpha-core"
+            }),
+            &EncodingKey::from_secret(&state.config.jwt_secret),
+        )
+        .unwrap();
+        let body = serde_json::to_vec(&serde_json::json!({
+            "manifest": {
+                "file_id": "arquivo-v2",
+                "file_name": "v2.bin",
+                "content_type": "application/octet-stream",
+                "size": 0,
+                "chunks": []
+            }
+        }))
+        .unwrap();
+        let date = agora.to_string();
+        let nonce = "nonce-assinatura-v2-00000001";
+        let idempotency_key = "idempotency-original-0001";
+        let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+        let body_hash = hex::encode(Sha256::digest(&body));
+        let canonical = format!(
+            "ALPHA-CORE-REQUEST-V2\nPOST\n/api/v1/manifests/commit\nvault\n1.0.0\nvault-test-key\n{date}\n{nonce}\n{idempotency_key}\n{token_hash}\n{body_hash}"
+        );
+        let signature = BASE64.encode(signing_key.sign(canonical.as_bytes()).to_bytes());
+        let criar_requisicao = |key: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/manifests/commit")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .header("x-aplicativo", "vault")
+                .header("x-versao-aplicativo", "1.0.0")
+                .header("x-chave-id", "vault-test-key")
+                .header("x-data-assinatura", &date)
+                .header("x-nonce", nonce)
+                .header("x-versao-assinatura", "2")
+                .header("x-assinatura", &signature)
+                .header("Idempotency-Key", key)
+                .header("content-type", "application/json")
+                .body(Body::from(body.clone()))
+                .unwrap()
+        };
+        let router = build_router(state);
+        let adulterada = router
+            .clone()
+            .oneshot(criar_requisicao("idempotency-alterada-0001"))
+            .await
+            .unwrap();
+        assert_eq!(adulterada.status(), StatusCode::UNAUTHORIZED);
+
+        let valida = router
+            .oneshot(criar_requisicao(idempotency_key))
+            .await
+            .unwrap();
+        assert_eq!(valida.status(), StatusCode::CREATED);
+    }
+
     async fn receber_callback_teste(headers: HeaderMap, body: Bytes) -> StatusCode {
         let Some(authorization) = headers
             .get(AUTHORIZATION)
