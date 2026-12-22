@@ -31,6 +31,7 @@ O cliente WASM expoe `assinar_requisicao`, que produz os cabecalhos HTTP assinad
 ## Configuracao de runtime
 
 - `OMEGA_DATA_DIR`: diretorio persistente de dados.
+- `OMEGA_CORS_ORIGINS`: lista separada por virgulas de origens autorizadas para o navegador; padrao `https://korczaktech.com.br`. Nao inclua caminhos ou barras finais.
 - `OMEGA_PUBLIC_KEYS_JSON`: chaves publicas dos clientes, agrupadas por aplicativo e identificador.
 - `ALPHA_CORE_TOKEN`: JWT de servico emitido pelo Alpha Core.
 - `ALPHA_CORE_KEY_ID`: identificador da chave publica do servico cadastrada no Alpha Core.
