@@ -1249,6 +1249,7 @@ async fn upload_chunk(
     RoutePath(cas_text): RoutePath<String>,
     body: Bytes,
 ) -> Response {
+    let _gc_guard = state.gc_lock.lock().await;
     let cas_bytes = match hex::decode(&cas_text) {
         Ok(bytes) if bytes.len() == 32 => bytes,
         _ => {
@@ -1283,15 +1284,33 @@ async fn upload_chunk(
         Err(error) => return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error),
     };
     match state.storage.put_encrypted_payload(&account, &body) {
-        Ok(block_id) => (
-            StatusCode::CREATED,
-            Json(serde_json::json!({
-                "block_id": block_id.to_string(),
-                "cas_id": cas_text.to_ascii_lowercase(),
-                "persistido": true
-            })),
-        )
-            .into_response(),
+        Ok(block_id) => {
+            let lease = match state.leases.acquire(
+                &identity.account,
+                vec![cas_text.to_ascii_lowercase()],
+                300,
+            ) {
+                Ok(lease) => lease,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "protecao_upload_indisponivel",
+                        format!("Chunk persistido, mas a proteção transitória não pôde ser gravada: {error}"),
+                    );
+                }
+            };
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({
+                    "block_id": block_id.to_string(),
+                    "cas_id": cas_text.to_ascii_lowercase(),
+                    "persistido": true,
+                    "lease_id": lease.lease_id,
+                    "lease_expires_at_unix": lease.expires_at_unix
+                })),
+            )
+                .into_response()
+        }
         Err(error) => storage_error(error),
     }
 }
@@ -1535,38 +1554,14 @@ async fn acquire_lease(
             return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error.to_string());
         }
     };
-    for cas in &request.cas_ids {
-        let decoded = match hex::decode(cas) {
-            Ok(decoded) if decoded.len() == 32 => decoded,
-            _ => {
-                return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "cas_invalido",
-                    "Identificador CAS invalido",
-                );
-            }
-        };
-        let identifier: [u8; 32] = match decoded.as_slice().try_into() {
-            Ok(identifier) => identifier,
-            Err(_) => {
-                return error_response(
-                    StatusCode::BAD_REQUEST,
-                    "cas_invalido",
-                    "Identificador CAS invalido",
-                );
-            }
-        };
-        match state.storage.contains_cas(&account, &identifier) {
-            Ok(true) => {}
-            Ok(false) => {
-                return error_response(
-                    StatusCode::CONFLICT,
-                    "chunk_ausente",
-                    "O CAS nao existe nesta conta",
-                );
-            }
-            Err(error) => return storage_error(error),
-        }
+    if request.cas_ids.iter().any(|cas| {
+        cas.len() != 64 || !cas.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "cas_invalido",
+            "Identificador CAS invalido",
+        );
     }
     match state.leases.acquire(
         &identity.account,
