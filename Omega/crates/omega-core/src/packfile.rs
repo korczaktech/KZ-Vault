@@ -161,9 +161,9 @@ impl SegmentManager {
                         "lacuna ou sobreposicao no indice do packfile",
                     ));
                 }
-                expected_end = expected_end
-                    .checked_add(length)
-                     .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "limites do packfile excedidos"))?;
+                expected_end = expected_end.checked_add(length).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "limites do packfile excedidos")
+                })?;
             }
             let file = OpenOptions::new().write(true).open(entry.path())?;
             let actual_length = file.metadata()?.len();
