@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 use tokio::time::sleep;
-use tower_http::cors::{Any, AllowOrigin, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -245,9 +245,9 @@ fn canonicalizar_json(value: &serde_json::Value) -> serde_json::Value {
             }
             serde_json::Value::Object(canonical)
         }
-        serde_json::Value::Array(values) => serde_json::Value::Array(
-            values.iter().map(canonicalizar_json).collect(),
-        ),
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.iter().map(canonicalizar_json).collect())
+        }
         value => value.clone(),
     }
 }
@@ -1600,7 +1600,10 @@ mod tests {
                     .uri("/api/v1/chunks/probe")
                     .header("origin", "https://korczaktech.com.br")
                     .header("access-control-request-method", "POST")
-                    .header("access-control-request-headers", "authorization,x-aplicativo")
+                    .header(
+                        "access-control-request-headers",
+                        "authorization,x-aplicativo",
+                    )
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -1608,7 +1611,10 @@ mod tests {
             .unwrap();
         assert!(response.status().is_success());
         assert_eq!(
-            response.headers().get("access-control-allow-origin").unwrap(),
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .unwrap(),
             "https://korczaktech.com.br"
         );
     }
@@ -1629,7 +1635,12 @@ mod tests {
             )
             .await
             .unwrap();
-        assert!(response.headers().get("access-control-allow-origin").is_none());
+        assert!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .is_none()
+        );
     }
 
     #[tokio::test]
