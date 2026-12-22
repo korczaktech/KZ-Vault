@@ -1575,6 +1575,17 @@ mod tests {
     }
 
     #[test]
+    fn segmento_ativo_precisa_ser_selado_antes_de_entrar_no_inventario_gc() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        let encrypted = encrypt_chunk(&account(), &master_key(), b"segmento ativo").unwrap();
+        storage.put_encrypted_payload(&account(), &encrypted).unwrap();
+        assert!(storage.garbage_collection_inventory(0).unwrap().is_empty());
+        storage.seal_active_segment().unwrap();
+        assert_eq!(storage.garbage_collection_inventory(0).unwrap().len(), 1);
+    }
+
+    #[test]
     fn gc_remove_segmento_somente_apos_prova_de_orfandade() {
         let directory = tempdir().expect("diretorio temporario");
         let account = account();
