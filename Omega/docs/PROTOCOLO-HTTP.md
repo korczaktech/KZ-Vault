@@ -1,0 +1,123 @@
+# Protocolo HTTP do Omega — Fase 3
+
+## Endpoints
+
+Todas as rotas abaixo, exceto `GET /health`, exigem JWT HS256 emitido pelo Alpha Core e assinatura Ed25519 no formato `ALPHA-CORE-REQUEST-V1`.
+
+| Metodo | Rota | Funcao |
+|---|---|---|
+| GET | `/health` | Saude do processo |
+| POST | `/api/v1/chunks/probe` | Consulta CAS em lote |
+| PUT | `/api/v1/chunks/{cas_id}` | Persiste payload cifrado |
+| GET | `/api/v1/chunks/{cas_id}` | Recupera payload cifrado |
+| POST | `/api/v1/manifests/commit` | Valida e confirma manifesto |
+| POST | `/api/v1/commits/{key}/notify` | Solicita envio imediato do callback |
+
+## Autenticacao
+
+O cliente envia os cabecalhos:
+
+- `Authorization: Bearer <JWT>`
+- `x-aplicativo`
+- `x-versao-aplicativo`
+- `x-chave-id`
+- `x-data-assinatura` (Unix em segundos)
+- `x-nonce` (16 a 128 caracteres)
+- `x-versao-assinatura: 1`
+- `x-assinatura` (Ed25519 em Base64)
+
+A canonizacao e identica a do Alpha Core: metodo, path e query, aplicativo, versao, identificador da chave, data, nonce, SHA-256 do token e SHA-256 do corpo, separados por LF e precedidos por `ALPHA-CORE-REQUEST-V1`. O Omega verifica a assinatura com a chave publica cadastrada para o aplicativo e valida emissor, audiencia e expiracao do JWT. Nonces repetidos sao recusados durante a vida do processo.
+
+A permissao aceita e `omega:acessar`, `vault:acessar`, `gateway:acessar` ou `admin:*`. A identidade da conta vem exclusivamente do claim `sub`; o cliente nao escolhe o namespace CAS por cabecalho.
+
+## Consulta e envio de chunks
+
+`POST /api/v1/chunks/probe`:
+
+```json
+{"chunks":["<64 caracteres hexadecimais>"]}
+```
+
+Aceita de 1 a 512 identificadores CAS. O Bloom Filter e usado como filtro inicial, mas cada resultado positivo e confirmado no indice redb.
+
+`PUT /api/v1/chunks/{cas_id}` recebe o payload cifrado do WASM como `application/octet-stream`. O Omega extrai o CAS do cabecalho versionado, compara com o CAS da rota e persiste somente ciphertext. A resposta inclui o BlockId fisico.
+
+`GET /api/v1/chunks/{cas_id}` devolve os mesmos bytes cifrados. O cliente continua responsavel por validar a tag AEAD e decifrar.
+
+## Manifesto e commit
+
+`POST /api/v1/manifests/commit` recebe `Idempotency-Key` e:
+
+```json
+{
+  "manifest": {
+    "file_id": "identificador-logico",
+    "file_name": "arquivo.bin",
+    "content_type": "application/octet-stream",
+    "size": 19,
+    "chunks": [
+      {
+        "cas_id": "<64 caracteres hexadecimais>",
+        "offset": 0,
+        "length": 19
+      }
+    ]
+  }
+}
+```
+
+Os chunks precisam estar ordenados, contiguos, sem lacunas ou sobreposicoes, com comprimento positivo e soma igual a `size`. O manifesto aceita no maximo 65.536 chunks. O arquivo vazio usa tamanho zero e lista vazia.
+
+Antes de gravar o commit, Omega consulta o indice CAS autoritativo para cada chunk. Se algum estiver ausente, responde HTTP 409:
+
+```json
+{
+  "codigo": "missing_chunks",
+  "mensagem": "O manifesto referencia chunks ausentes no indice autoritativo",
+  "chunks": ["<cas ausente>"]
+}
+```
+
+A chave de idempotencia e isolada por conta. Repetir a mesma chave e o mesmo manifesto retorna o commit existente; reutilizar a chave com outro manifesto retorna HTTP 409 `idempotency_conflict`.
+
+O registro do commit e gravado atomicamente em `OMEGA_DATA_DIR/commits`. Ele tambem funciona como outbox duravel: callbacks ainda nao confirmados sao retomados depois de reiniciar o processo.
+
+## Callback Alpha Core
+
+Depois da persistencia do manifesto, Omega envia o callback assincrono para:
+
+`POST /api/v1/armazenamento/commits`
+
+O callback e assinado com o mesmo protocolo Ed25519 do Alpha Core e inclui:
+
+- `account_id`
+- `idempotency_key`
+- `manifest`
+- `manifest_hash`
+- `created_at_unix`
+
+O Alpha Core persiste o manifesto na colecao `commits_omega`, com indice unico por conta e chave de idempotencia. Repeticoes com o mesmo hash sao aceitas; a mesma chave com hash diferente retorna 409.
+
+Falhas de rede, HTTP 429 e respostas 5xx sao repetidas com backoff exponencial de 1, 2, 4, 8, 16, 32 e no maximo 60 segundos. O registro so e marcado como entregue depois de uma resposta 2xx. `POST /api/v1/commits/{key}/notify` permite ao cliente antecipar uma tentativa; o callback do servidor continua sendo a garantia duravel.
+
+## Configuracao do servidor Omega
+
+Variaveis obrigatorias:
+
+- `OMEGA_JWT_SECRET`: mesmo segredo HS256 usado pelo Alpha Core para validar os JWTs.
+- `OMEGA_PUBLIC_KEYS_JSON`: objeto JSON no formato `{"vault":{"identificador-chave":"chave-publica-ed25519-base64"}}`.
+- `ALPHA_CORE_COMMIT_URL`: `https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/commits`.
+- `ALPHA_CORE_TOKEN`: JWT de servico emitido pelo Alpha Core para a aplicacao `vault`, com `gateway:acessar` e `omega:commit:all`.
+- `ALPHA_CORE_KEY_ID`: identificador da chave publica correspondente a semente privada do servico.
+- `ALPHA_CORE_SIGNING_SEED_BASE64`: semente Ed25519 de 32 bytes, Base64, cuja chave publica esteja registrada no Alpha Core.
+
+Variaveis opcionais:
+
+- `OMEGA_BIND` (padrao `0.0.0.0:10000`)
+- `OMEGA_DATA_DIR` (padrao `./omega-data`; deve apontar para armazenamento persistente)
+- `OMEGA_JWT_ISSUER` (padrao `korczaktech`)
+- `OMEGA_JWT_AUDIENCE` (padrao `alpha-core`)
+- `ALPHA_CORE_APPLICATION` (padrao `vault`)
+- `ALPHA_CORE_VERSION` (padrao `1.0.0`)
+
+Nunca coloque a chave mestra da conta no servidor. Ela permanece no cliente WASM.
