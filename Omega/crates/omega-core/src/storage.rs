@@ -393,6 +393,16 @@ impl Storage {
             .join("packs")
             .join(format!("pack-{:016x}.pack", entry.segment_id));
         let mut file = File::open(path)?;
+        let segment_length = file.metadata()?.len();
+        let record_end = entry
+            .offset
+            .checked_add(entry.record_len)
+            .ok_or_else(|| StorageError::Corrupt("limites do registro excedidos".to_owned()))?;
+        if entry.record_len < RECORD_HEADER_SIZE as u64 || record_end > segment_length {
+            return Err(StorageError::Corrupt(
+                "registro fora dos limites do segmento".to_owned(),
+            ));
+        }
         file.seek(SeekFrom::Start(entry.offset))?;
 
         let mut header = [0_u8; RECORD_HEADER_SIZE];
@@ -430,6 +440,16 @@ impl Storage {
             ));
         }
 
+        let actual_record_len = (RECORD_HEADER_SIZE as u64)
+            .checked_add(u64::try_from(account_len).expect("tamanho de conta representavel"))
+            .and_then(|length| length.checked_add(payload_len))
+            .ok_or_else(|| StorageError::Corrupt("tamanho do registro excedido".to_owned()))?;
+        if actual_record_len != entry.record_len {
+            return Err(StorageError::Corrupt(
+                "tamanho do registro diverge do indice".to_owned(),
+            ));
+        }
+
         let mut stored_account = vec![0_u8; account_len];
         file.read_exact(&mut stored_account)?;
         if stored_account != account.as_bytes() {
@@ -444,14 +464,6 @@ impl Storage {
         let mut payload = vec![0_u8; payload_size];
         file.read_exact(&mut payload)?;
 
-        let actual_record_len = (RECORD_HEADER_SIZE as u64)
-            + u64::try_from(account_len).expect("tamanho de conta representavel")
-            + payload_len;
-        if actual_record_len != entry.record_len {
-            return Err(StorageError::Corrupt(
-                "tamanho do registro diverge do indice".to_owned(),
-            ));
-        }
         if blake3::hash(&payload).as_bytes() != &checksum {
             return Err(StorageError::Corrupt(
                 "checksum BLAKE3 do bloco nao confere".to_owned(),
@@ -548,23 +560,155 @@ mod tests {
     }
 
     #[test]
-    fn rotaciona_segmentos_ao_atingir_o_limite() {
+    fn rotaciona_segmentos_ao_exceder_o_limite_com_registros_que_cabem() {
         let directory = tempdir().expect("diretorio temporario");
         let config = StorageConfig {
-            max_segment_size: 100,
+            max_segment_size: 240,
             max_block_size: 1024,
         };
         let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
 
-        storage
-            .put(&account(), &[1_u8; 40])
-            .expect("primeiro bloco");
-        storage.put(&account(), &[2_u8; 40]).expect("segundo bloco");
-        storage
-            .put(&account(), &[3_u8; 40])
-            .expect("terceiro bloco");
+        let first = storage.put(&account(), &[1_u8; 40]).expect("primeiro bloco");
+        let second = storage.put(&account(), &[2_u8; 40]).expect("segundo bloco");
+        let third = storage.put(&account(), &[3_u8; 40]).expect("terceiro bloco");
 
-        assert_eq!(storage.segment_count().expect("segmentos listados"), 3);
+        assert_eq!(storage.segment_count().expect("segmentos listados"), 2);
+        assert_eq!(storage.get(&account(), first).expect("primeiro"), [1_u8; 40]);
+        assert_eq!(storage.get(&account(), second).expect("segundo"), [2_u8; 40]);
+        assert_eq!(storage.get(&account(), third).expect("terceiro"), [3_u8; 40]);
+        assert_eq!(
+            fs::metadata(directory.path().join("packs/pack-0000000000000001.pack"))
+                .expect("primeiro segmento")
+                .len(),
+            234
+        );
+    }
+
+    #[test]
+    fn registro_maior_que_o_limite_ocupa_segmento_exclusivo() {
+        let directory = tempdir().expect("diretorio temporario");
+        let config = StorageConfig {
+            max_segment_size: 80,
+            max_block_size: 1024,
+        };
+        let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
+
+        let first = storage.put(&account(), &[1_u8; 40]).expect("bloco grande");
+        let second = storage.put(&account(), b"bloco seguinte").expect("bloco seguinte");
+
+        assert_eq!(storage.segment_count().expect("segmentos"), 2);
+        assert_eq!(storage.get(&account(), first).expect("bloco grande"), [1_u8; 40]);
+        assert_eq!(
+            storage.get(&account(), second).expect("bloco seguinte"),
+            b"bloco seguinte"
+        );
+    }
+
+    #[test]
+    fn reinicializacao_preserva_segmento_antigo_e_grava_em_novo() {
+        let directory = tempdir().expect("diretorio temporario");
+        let first_id = {
+            let storage = Storage::open(directory.path(), StorageConfig::default())
+                .expect("armazenamento aberto");
+            storage.put(&account(), b"registro original").expect("gravacao")
+        };
+        let first_path = directory.path().join("packs/pack-0000000000000001.pack");
+        let original_bytes = fs::read(&first_path).expect("segmento original");
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento reaberto");
+        let second_id = reopened.put(&account(), b"registro posterior").expect("nova gravacao");
+
+        assert_eq!(reopened.segment_count().expect("segmentos"), 2);
+        assert_eq!(fs::read(&first_path).expect("segmento original"), original_bytes);
+        assert_eq!(
+            reopened.get(&account(), first_id).expect("bloco original"),
+            b"registro original"
+        );
+        assert_eq!(
+            reopened.get(&account(), second_id).expect("bloco novo"),
+            b"registro posterior"
+        );
+        assert!(directory
+            .path()
+            .join("packs/pack-0000000000000002.pack")
+            .is_file());
+    }
+
+    #[test]
+    fn escritas_concorrentes_na_mesma_instancia_nao_colidem() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Arc::new(
+            Storage::open(directory.path(), StorageConfig::default()).expect("armazenamento"),
+        );
+        let mut workers = Vec::new();
+
+        for value in 0_u8..12 {
+            let storage = Arc::clone(&storage);
+            workers.push(thread::spawn(move || {
+                let payload = vec![value; 4096];
+                let block_id = storage.put(&account(), &payload).expect("gravacao concorrente");
+                (block_id, payload)
+            }));
+        }
+
+        let mut identifiers = std::collections::HashSet::new();
+        for worker in workers {
+            let (block_id, payload) = worker.join().expect("thread concluida");
+            assert!(identifiers.insert(block_id));
+            assert_eq!(storage.get(&account(), block_id).expect("leitura"), payload);
+        }
+        assert_eq!(identifiers.len(), 12);
+        assert_eq!(storage.segment_count().expect("segmentos"), 1);
+    }
+
+    #[test]
+    fn rejeita_configuracao_com_limite_zero() {
+        let directory = tempdir().expect("diretorio temporario");
+        assert!(Storage::open(
+            directory.path(),
+            StorageConfig {
+                max_segment_size: 0,
+                max_block_size: 1,
+            }
+        )
+        .is_err());
+        assert!(Storage::open(
+            directory.path(),
+            StorageConfig {
+                max_segment_size: 1,
+                max_block_size: 0,
+            }
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn detecta_cabecalho_de_registro_corrompido() {
+        use std::fs::OpenOptions;
+        use std::io::{Seek, SeekFrom, Write};
+
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento aberto");
+        let block_id = storage.put(&account(), b"cabecalho").expect("bloco persistido");
+        drop(storage);
+
+        let path = directory.path().join("packs/pack-0000000000000001.pack");
+        let mut file = OpenOptions::new().write(true).open(path).expect("packfile");
+        file.seek(SeekFrom::Start(4)).expect("campo versao");
+        file.write_all(&[0xff]).expect("versao corrompida");
+        file.sync_all().expect("alteracao sincronizada");
+
+        let reopened = Storage::open(directory.path(), StorageConfig::default())
+            .expect("armazenamento reaberto");
+        assert!(matches!(
+            reopened.get(&account(), block_id),
+            Err(StorageError::Corrupt(_))
+        ));
     }
 
     #[test]

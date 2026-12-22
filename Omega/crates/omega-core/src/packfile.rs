@@ -21,18 +21,22 @@ struct ActiveSegment {
 
 impl SegmentManager {
     pub(crate) fn open(directory: &Path, max_segment_size: u64) -> io::Result<Self> {
+        if max_segment_size == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "tamanho maximo do segmento deve ser maior que zero",
+            ));
+        }
+
         fs::create_dir_all(directory)?;
         let mut highest_id: Option<u64> = None;
 
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if let Some(id) = name
-                .strip_prefix("pack-")
-                .and_then(|value| value.strip_suffix(".pack"))
-                .and_then(|value| u64::from_str_radix(value, 16).ok())
-            {
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if let Some(id) = segment_id(&entry.path()) {
                 highest_id = Some(highest_id.map_or(id, |current| current.max(id)));
             }
         }
@@ -54,21 +58,33 @@ impl SegmentManager {
     pub(crate) fn append(&mut self, record: &[u8]) -> io::Result<(u64, u64)> {
         let record_len = u64::try_from(record.len())
             .map_err(|_| io::Error::other("registro excede o limite de tamanho"))?;
-        let must_rotate = self.active.as_ref().is_some_and(|segment| {
-            segment.length > 0 && segment.length.saturating_add(record_len) > self.max_segment_size
-        });
+
+        let must_rotate = match self.active.as_ref() {
+            Some(segment) if segment.length > 0 => segment
+                .length
+                .checked_add(record_len)
+                .ok_or_else(|| io::Error::other("tamanho do segmento excedido"))?
+                > self.max_segment_size,
+            _ => false,
+        };
 
         if must_rotate {
             if let Some(segment) = self.active.take() {
                 segment.file.sync_all()?;
             }
         }
+
         if self.active.is_none() {
             self.create_segment()?;
         }
 
         let segment = self.active.as_mut().expect("segmento criado");
         let offset = segment.length;
+        let new_length = segment
+            .length
+            .checked_add(record_len)
+            .ok_or_else(|| io::Error::other("tamanho do segmento excedido"))?;
+
         if let Err(error) = segment.file.write_all(record) {
             self.active = None;
             return Err(error);
@@ -78,15 +94,19 @@ impl SegmentManager {
             return Err(error);
         }
 
-        segment.length = segment.length.saturating_add(record_len);
+        segment.length = new_length;
         Ok((segment.id, offset))
     }
 
     pub(crate) fn count(&self) -> io::Result<usize> {
-        Ok(fs::read_dir(&self.directory)?
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".pack"))
-            .count())
+        let mut count = 0;
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() && segment_id(&entry.path()).is_some() {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     fn create_segment(&mut self) -> io::Result<()> {
@@ -107,5 +127,76 @@ impl SegmentManager {
             length: 0,
         });
         Ok(())
+    }
+}
+
+fn segment_id(path: &Path) -> Option<u64> {
+    let name = path.file_name()?.to_str()?;
+    let hexadecimal = name.strip_prefix("pack-")?.strip_suffix(".pack")?;
+    if hexadecimal.len() != 16 || !hexadecimal.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(hexadecimal, 16).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::tempdir;
+
+    use super::SegmentManager;
+
+    #[test]
+    fn rotaciona_somente_quando_o_proximo_registro_excede_o_limite() {
+        let directory = tempdir().expect("diretorio temporario");
+        let mut manager = SegmentManager::open(directory.path(), 10).expect("gerenciador");
+        let first = manager.append(&[1; 6]).expect("primeiro registro");
+        let second = manager.append(&[2; 4]).expect("segundo registro");
+        let third = manager.append(&[3; 1]).expect("terceiro registro");
+
+        assert_eq!(first, (1, 0));
+        assert_eq!(second, (1, 6));
+        assert_eq!(third, (2, 0));
+        assert_eq!(manager.count().expect("quantidade"), 2);
+    }
+
+    #[test]
+    fn reinicializacao_cria_segmento_novo_sem_reabrir_o_anterior() {
+        let directory = tempdir().expect("diretorio temporario");
+        let original = {
+            let mut manager = SegmentManager::open(directory.path(), 1024).expect("gerenciador");
+            manager.append(b"registro original").expect("gravacao");
+            fs::read(directory.path().join("pack-0000000000000001.pack"))
+                .expect("segmento original")
+        };
+
+        let mut reopened = SegmentManager::open(directory.path(), 1024).expect("reinicializacao");
+        let location = reopened.append(b"novo registro").expect("nova gravacao");
+
+        assert_eq!(location, (2, 0));
+        assert_eq!(
+            fs::read(directory.path().join("pack-0000000000000001.pack"))
+                .expect("segmento original"),
+            original
+        );
+        assert_eq!(reopened.count().expect("quantidade"), 2);
+    }
+
+    #[test]
+    fn ignora_arquivos_e_diretorios_que_nao_sao_segmentos_validos() {
+        let directory = tempdir().expect("diretorio temporario");
+        fs::write(directory.path().join("not-a-pack.pack"), b"ignorar").expect("arquivo");
+        fs::create_dir(directory.path().join("pack-0000000000000009.pack"))
+            .expect("diretorio com nome de segmento");
+
+        let manager = SegmentManager::open(directory.path(), 1024).expect("gerenciador");
+        assert_eq!(manager.count().expect("quantidade"), 0);
+    }
+
+    #[test]
+    fn rejeita_limite_de_segmento_zero() {
+        let directory = tempdir().expect("diretorio temporario");
+        assert!(SegmentManager::open(directory.path(), 0).is_err());
     }
 }
