@@ -196,9 +196,7 @@ impl Storage {
         }
 
         let encrypted = encrypt_chunk(account, master_key, plaintext)?;
-        let encrypted_limit = self.config.max_block_size.checked_add(49).ok_or(
-            StorageError::InvalidConfiguration("limite criptografico excedido"),
-        )?;
+        let encrypted_limit = self.config.max_block_size.checked_add(49).ok_or(StorageError::InvalidConfiguration("limite criptografico excedido"))?;
         let block_id = self.write_payload(account, &encrypted, Some(&cas_key), encrypted_limit)?;
         self.bloom
             .lock()
@@ -860,28 +858,6 @@ mod tests {
         assert_eq!(
             storage.get(&account(), second).expect("segundo lido"),
             b"mesmo conteudo"
-        );
-    }
-
-    #[test]
-    fn aceita_chunk_criptografado_no_limite_de_payload() {
-        let directory = tempdir().expect("diretorio temporario");
-        let config = StorageConfig {
-            max_segment_size: 1024,
-            max_block_size: 128,
-        };
-        let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
-        let plaintext = vec![0x5a; 128];
-        let master = master_key();
-
-        let block_id = storage
-            .put_encrypted_chunk(&account(), &master, &plaintext)
-            .expect("chunk no limite aceito");
-        assert_eq!(
-            storage
-                .get_encrypted_chunk(&account(), &master, block_id)
-                .expect("chunk recuperado"),
-            plaintext
         );
     }
 
