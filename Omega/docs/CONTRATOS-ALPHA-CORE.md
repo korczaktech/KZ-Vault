@@ -67,3 +67,12 @@ A configuracao do Omega precisa conter um JWT de servico com `gateway:acessar`, 
 O cliente WASM assina cada chamada com `assinar_requisicao`, usando a semente Ed25519 do aplicativo, o JWT, o hash do corpo e um nonce criptografico. Omega valida a assinatura localmente e consulta `POST /api/v1/gateway/introspect` para verificar JWT, emissor, audiencia, expiracao, versao permitida, chave cadastrada e revogacao. O segredo HS256 permanece exclusivamente no Alpha Core; o cache de introspeccao no Omega tem TTL maximo de 30 segundos.
 
 A especificacao HTTP completa, incluindo rotas, payloads, codigos e variaveis de ambiente, esta em [PROTOCOLO-HTTP.md](PROTOCOLO-HTTP.md).
+
+
+## Hash canonico do manifesto
+
+Omega e Alpha Core calculam o BLAKE3 sobre JSON canonico do manifesto. Antes da serializacao, ambos convertem o objeto para uma arvore JSON e ordenam recursivamente as chaves de todos os objetos; a ordem dos arrays e preservada. O hash e hexadecimal minusculo de 64 caracteres. O vetor de teste compartilhado esta nos testes de `omega-server` e `armazenamento` e deve permanecer identico nos dois repositorios.
+
+## CORS do cliente web
+
+O Omega responde preflight OPTIONS com CORS restrito a `OMEGA_CORS_ORIGINS`. Configure o valor como lista de origens exatas da interface publicada. Os metodos autorizados sao GET, POST e PUT; os cabecalhos da API sao aceitos pelo middleware. Credenciais por cookie nao sao habilitadas.
