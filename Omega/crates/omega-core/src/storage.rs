@@ -568,14 +568,27 @@ mod tests {
         };
         let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
 
-        let first = storage.put(&account(), &[1_u8; 40]).expect("primeiro bloco");
+        let first = storage
+            .put(&account(), &[1_u8; 40])
+            .expect("primeiro bloco");
         let second = storage.put(&account(), &[2_u8; 40]).expect("segundo bloco");
-        let third = storage.put(&account(), &[3_u8; 40]).expect("terceiro bloco");
+        let third = storage
+            .put(&account(), &[3_u8; 40])
+            .expect("terceiro bloco");
 
         assert_eq!(storage.segment_count().expect("segmentos listados"), 2);
-        assert_eq!(storage.get(&account(), first).expect("primeiro"), [1_u8; 40]);
-        assert_eq!(storage.get(&account(), second).expect("segundo"), [2_u8; 40]);
-        assert_eq!(storage.get(&account(), third).expect("terceiro"), [3_u8; 40]);
+        assert_eq!(
+            storage.get(&account(), first).expect("primeiro"),
+            [1_u8; 40]
+        );
+        assert_eq!(
+            storage.get(&account(), second).expect("segundo"),
+            [2_u8; 40]
+        );
+        assert_eq!(
+            storage.get(&account(), third).expect("terceiro"),
+            [3_u8; 40]
+        );
         assert_eq!(
             fs::metadata(directory.path().join("packs/pack-0000000000000001.pack"))
                 .expect("primeiro segmento")
@@ -593,11 +606,18 @@ mod tests {
         };
         let storage = Storage::open(directory.path(), config).expect("armazenamento aberto");
 
-        let first = storage.put(&account(), &[1_u8; 40]).expect("bloco grande");
-        let second = storage.put(&account(), b"bloco seguinte").expect("bloco seguinte");
+        let first = storage
+            .put(&account(), &[1_u8; 40])
+            .expect("bloco grande");
+        let second = storage
+            .put(&account(), b"bloco seguinte")
+            .expect("bloco seguinte");
 
         assert_eq!(storage.segment_count().expect("segmentos"), 2);
-        assert_eq!(storage.get(&account(), first).expect("bloco grande"), [1_u8; 40]);
+        assert_eq!(
+            storage.get(&account(), first).expect("bloco grande"),
+            [1_u8; 40]
+        );
         assert_eq!(
             storage.get(&account(), second).expect("bloco seguinte"),
             b"bloco seguinte"
@@ -610,17 +630,24 @@ mod tests {
         let first_id = {
             let storage = Storage::open(directory.path(), StorageConfig::default())
                 .expect("armazenamento aberto");
-            storage.put(&account(), b"registro original").expect("gravacao")
+            storage
+                .put(&account(), b"registro original")
+                .expect("gravacao")
         };
         let first_path = directory.path().join("packs/pack-0000000000000001.pack");
         let original_bytes = fs::read(&first_path).expect("segmento original");
 
         let reopened = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento reaberto");
-        let second_id = reopened.put(&account(), b"registro posterior").expect("nova gravacao");
+        let second_id = reopened
+            .put(&account(), b"registro posterior")
+            .expect("nova gravacao");
 
         assert_eq!(reopened.segment_count().expect("segmentos"), 2);
-        assert_eq!(fs::read(&first_path).expect("segmento original"), original_bytes);
+        assert_eq!(
+            fs::read(&first_path).expect("segmento original"),
+            original_bytes
+        );
         assert_eq!(
             reopened.get(&account(), first_id).expect("bloco original"),
             b"registro original"
@@ -629,10 +656,12 @@ mod tests {
             reopened.get(&account(), second_id).expect("bloco novo"),
             b"registro posterior"
         );
-        assert!(directory
-            .path()
-            .join("packs/pack-0000000000000002.pack")
-            .is_file());
+        assert!(
+            directory
+                .path()
+                .join("packs/pack-0000000000000002.pack")
+                .is_file()
+        );
     }
 
     #[test]
@@ -650,7 +679,9 @@ mod tests {
             let storage = Arc::clone(&storage);
             workers.push(thread::spawn(move || {
                 let payload = vec![value; 4096];
-                let block_id = storage.put(&account(), &payload).expect("gravacao concorrente");
+                let block_id = storage
+                    .put(&account(), &payload)
+                    .expect("gravacao concorrente");
                 (block_id, payload)
             }));
         }
@@ -668,22 +699,26 @@ mod tests {
     #[test]
     fn rejeita_configuracao_com_limite_zero() {
         let directory = tempdir().expect("diretorio temporario");
-        assert!(Storage::open(
-            directory.path(),
-            StorageConfig {
-                max_segment_size: 0,
-                max_block_size: 1,
-            }
-        )
-        .is_err());
-        assert!(Storage::open(
-            directory.path(),
-            StorageConfig {
-                max_segment_size: 1,
-                max_block_size: 0,
-            }
-        )
-        .is_err());
+        assert!(
+            Storage::open(
+                directory.path(),
+                StorageConfig {
+                    max_segment_size: 0,
+                    max_block_size: 1,
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            Storage::open(
+                directory.path(),
+                StorageConfig {
+                    max_segment_size: 1,
+                    max_block_size: 0,
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -694,7 +729,9 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default())
             .expect("armazenamento aberto");
-        let block_id = storage.put(&account(), b"cabecalho").expect("bloco persistido");
+        let block_id = storage
+            .put(&account(), b"cabecalho")
+            .expect("bloco persistido");
         drop(storage);
 
         let path = directory.path().join("packs/pack-0000000000000001.pack");

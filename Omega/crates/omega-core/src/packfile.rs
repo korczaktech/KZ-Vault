@@ -60,11 +60,13 @@ impl SegmentManager {
             .map_err(|_| io::Error::other("registro excede o limite de tamanho"))?;
 
         let must_rotate = match self.active.as_ref() {
-            Some(segment) if segment.length > 0 => segment
-                .length
-                .checked_add(record_len)
-                .ok_or_else(|| io::Error::other("tamanho do segmento excedido"))?
-                > self.max_segment_size,
+            Some(segment) if segment.length > 0 => {
+                segment
+                    .length
+                    .checked_add(record_len)
+                    .ok_or_else(|| io::Error::other("tamanho do segmento excedido"))?
+                    > self.max_segment_size
+            }
             _ => false,
         };
 
