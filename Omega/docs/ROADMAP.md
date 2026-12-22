@@ -61,15 +61,15 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 ## Fase 4 — Seguranca operacional e recuperacao (20%)
 
 - [x] Sistema de leases persistentes, isolados por conta, com TTL, liberacao, expiracao e limpeza periodica em background (5%)
-- [x] Garbage Collection conservador, com verificacao de orfandade no Alpha Core e journal duravel de tombstones por segmento (5%)
-- [ ] Historico duravel de eventos de referencias no Alpha Core, reconstrucao completa apos perda parcial e concorrencia coberta por testes deterministas (5%)
-- [ ] Recuperacao segura de indice redb corrompido, verificacao bidirecional completa de CAS e testes de falhas/crashes em todos os pontos de commit (5%)
+- [x] Garbage Collection conservador, com verificacao de orfandade no Alpha Core em lotes de ate 256 CAS, protecao por leases/outbox e journal duravel de tombstones por segmento (5%)
+- [x] Historico append-only de eventos de referencias no Alpha Core, migracao dos registros legados, reconstrucao apos perda da visao materializada e protecao contra concorrencia entre commit e exclusao (5%)
+- [x] Recuperacao segura de indice redb corrompido com preservacao forense, validacao bidirecional completa de CAS e recuperacao fail-closed diante de packfiles corrompidos (5%)
 
-**Estado:** em andamento (10% de 20%; 70% funcional acumulado). A verificacao de integridade agora confere os mapeamentos CAS nos dois sentidos e recalcula o identificador a partir do payload cifrado. O journal de GC impede que segmentos confirmados para exclusao sejam ressuscitados quando o indice desaparece durante uma recuperacao. A abertura de um indice redb existente que esteja corrompido continua falhando de forma conservadora; ainda nao existe recuperacao automatica validada para esse caso. O Alpha Core tambem ainda precisa de um log de eventos duravel para recriar referencias e tombstones caso as colecoes de estado sejam perdidas, alem de testes concorrentes e de integracao ponta a ponta.
+**Estado:** concluida (20%; 80% funcional acumulado). O Alpha Core grava cada atualizacao e exclusao de referencia em `omega_referencias_eventos` antes de atualizar a visao materializada. A migracao inicial preserva referencias e tombstones legados; a reconstrucao reaplica o historico com comparacao de versao, sem apagar a visao ativa e sem permitir que eventos antigos sobrescrevam atualizacoes mais recentes. Os testes MongoDB cobrem perda total da colecao materializada, migracao de tombstone legado e concorrencia entre atualizacao e exclusao. O Omega recupera indice redb corrompido mantendo `index.redb.corrupt` como copia forense e reconstruindo o indice a partir dos packfiles; erros de leitura nao classificados como corrupcao continuam falhando sem substituir o indice. Packfiles com checksum invalido impedem a recuperacao. O GC persiste tombstones antes de remover entradas do indice, reconcilia segmentos apos reinicializacao e cancela a coleta sem excluir dados quando o Alpha Core esta indisponivel. A limpeza periodica de leases e iniciada junto ao servidor.
 
-**Validacao de CI:**
-- Omega: execucao [51051082410](https://github.com/korczaktech/KZ-Vault/actions/runs/51051082410) aprovada para a verificacao bidirecional de CAS, journal de GC e limpeza periodica de leases. A execucao que inclui o novo teste de recuperacao apos perda do indice esta em andamento.
-- Alpha Core: execucao [51050956809](https://github.com/korczaktech/Alpha-Core/actions/runs/51050956809) aprovada, com 63 testes, 6 ignorados e integracao MongoDB existente aprovada. A concorrencia especifica entre commit e tombstone ainda nao possui teste dedicado.
+**Evidencia de CI:**
+- Omega: execucao [51054074833](https://github.com/korczaktech/KZ-Vault/actions/runs/51054074833) aprovada. Rustfmt, Clippy, 59 testes do omega-core, 27 testes do omega-server, 8 testes do omega-wasm e verificacao WebAssembly aprovados. Inclui recuperacao de indice corrompido, falha fechada para packfile corrompido e cancelamento seguro do GC durante indisponibilidade do Alpha Core.
+- Alpha Core: execucao [51054460451](https://github.com/korczaktech/Alpha-Core/actions/runs/51054460451) aprovada. Rustfmt, Clippy, 63 testes aprovados e 6 ignorados na suite geral; os dois testes de integracao MongoDB executados separadamente passaram, incluindo o callback HTTP autenticado do Omega. Build release aprovado.
 
 ## Fase 5 — Performance, redundancia e producao (20%)
 
