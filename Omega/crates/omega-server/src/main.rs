@@ -1280,7 +1280,7 @@ async fn upload_chunk(
             "CAS da rota nao corresponde ao payload cifrado",
         );
     }
-    let account = match AccountId::new(identity.account) {
+    let account = match AccountId::new(identity.account.clone()) {
         Ok(account) => account,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error),
     };
