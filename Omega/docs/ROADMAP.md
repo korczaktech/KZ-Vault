@@ -50,7 +50,13 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 - [x] Commit idempotente (5%)
 - [x] Callback Alpha Core, retry exponencial, idempotency key e notificacao do cliente (5%)
 
-**Estado:** implementacao funcional no Omega e endpoint receptor no Alpha Core. A validacao final depende dos workflows verdes nos dois repositorios e da configuracao da identidade de servico do Omega no Alpha Core antes do teste operacional ponta a ponta.
+**Estado:** concluida (20%; 60% funcional acumulado). O Omega expoe upload/consulta/probe de chunks, validacao de manifesto com confirmacao exata no indice CAS e HTTP 409 para chunks ausentes, commit idempotente e outbox persistente. O cliente WASM gera os cabecalhos Ed25519 do protocolo. O Alpha Core recebe e valida o hash BLAKE3 canonico, persiste commits com indice unico e responde de forma idempotente. O callback usa retry exponencial, bloqueio diagnostico de erros 4xx permanentes e reativacao por notificacao do cliente. O Alpha Core tambem fornece introspeccao de JWT e emissao controlada do token de servico; o segredo HS256 nao e compartilhado com Omega.
+
+**Evidencia de CI:**
+- Omega: execucao [51027882948](https://github.com/korczaktech/KZ-Vault/actions/runs/51027882948), Rustfmt, Clippy, 48 testes do omega-core, 11 testes do omega-server, 7 testes do omega-wasm e verificacao WebAssembly aprovados.
+- Alpha Core: execucao [51025288256](https://github.com/korczaktech/Alpha-Core/actions/runs/51025288256), Rustfmt, Clippy, 62 testes aprovados, 4 ignorados e build release aprovado.
+
+**Ativacao operacional:** antes de usar o servico implantado, ainda e necessario cadastrar a chave publica exclusiva do Omega em `configuracao_sistema`, emitir o JWT de servico pela rota administrativa e configurar a semente privada/token no ambiente de runtime. Isso e provisionamento de ambiente, nao entregavel de codigo pendente da Fase 3.
 
 ## Fase 4 — Seguranca operacional e recuperacao (20%)
 
