@@ -492,7 +492,7 @@ impl LeaseStore {
             expires_at_unix: now.saturating_add(ttl_seconds),
         };
         write_json_atomic(&self.path_for(&record.lease_id), &record)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("{error:?}"))?;
         Ok(record)
     }
 
@@ -506,7 +506,7 @@ impl LeaseStore {
         if !path.exists() {
             return Ok(false);
         }
-        let record: LeaseRecord = read_json(&path).map_err(|error| error.to_string())?;
+        let record: LeaseRecord = read_json(&path).map_err(|error| format!("{error:?}"))?;
         if record.account != account {
             return Err("lease pertence a outra conta".to_owned());
         }
@@ -535,7 +535,7 @@ impl LeaseStore {
             {
                 continue;
             }
-            let lease: LeaseRecord = read_json(&entry.path()).map_err(|error| error.to_string())?;
+            let lease: LeaseRecord = read_json(&entry.path()).map_err(|error| format!("{error:?}"))?;
             if lease.expires_at_unix > now {
                 for cas in lease.cas_ids {
                     active.insert((lease.account.clone(), cas));
@@ -1493,7 +1493,7 @@ struct LeaseRequest {
     ttl_seconds: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 struct LeaseResponse {
     lease_id: String,
     expires_at_unix: u64,
