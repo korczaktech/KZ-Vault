@@ -89,6 +89,12 @@ impl AppConfig {
             .parse()
             .map_err(|_| "OMEGA_BIND invalido".to_owned())?;
         Ok(Self {
+            #[cfg(test)]
+            jwt_secret: Vec::new(),
+            #[cfg(test)]
+            jwt_issuer: String::new(),
+            #[cfg(test)]
+            jwt_audience: String::new(),
             introspection_url,
             callback_url,
             callback_token,
