@@ -112,7 +112,7 @@ impl AppConfig {
         let callback_application =
             std::env::var("ALPHA_CORE_APPLICATION").unwrap_or_else(|_| "vault".to_owned());
         let callback_version =
-            std::env::var("ALPHA_CORE_VERSION").unwrap_or_else(|_| "1.0.0".to_owned());
+            std::env::var("ALPHA_CORE_VERSION").unwrap_or_else(|_| "0.1.0".to_owned());
         let callback_key_id = std::env::var("ALPHA_CORE_KEY_ID")
             .map_err(|_| "ALPHA_CORE_KEY_ID nao configurado".to_owned())?;
         let signing_seed = std::env::var("ALPHA_CORE_SIGNING_SEED_BASE64")

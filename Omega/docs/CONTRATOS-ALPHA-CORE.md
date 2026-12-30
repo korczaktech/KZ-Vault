@@ -66,6 +66,8 @@ A configuracao do Omega precisa conter um JWT de servico com `gateway:acessar`, 
 
 O cliente WASM assina cada chamada com `assinar_requisicao`, usando a semente Ed25519 do aplicativo, o JWT, o hash do corpo e um nonce criptografico. Omega valida a assinatura localmente e consulta `POST /api/v1/gateway/introspect` para verificar JWT, emissor, audiencia, expiracao, versao permitida, chave cadastrada e revogacao. O segredo HS256 permanece exclusivamente no Alpha Core; o cache de introspeccao no Omega tem TTL maximo de 30 segundos.
 
+A identidade do aplicativo e `vault`; a versao inicial integrada e `0.1.0`. O `identificador` armazenado no Alpha Core e o mesmo valor enviado como `ALPHA_CORE_KEY_ID` (claim `chave_id` e cabecalho `x-chave-id`). Nao confundir esse identificador com o nome do aplicativo.
+
 A especificacao HTTP completa, incluindo rotas, payloads, codigos e variaveis de ambiente, esta em [PROTOCOLO-HTTP.md](PROTOCOLO-HTTP.md).
 
 

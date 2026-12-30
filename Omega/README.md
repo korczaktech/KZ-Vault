@@ -33,13 +33,15 @@ O cliente WASM expoe `assinar_requisicao` para operacoes comuns e `assinar_requi
 - `OMEGA_DATA_DIR`: diretorio persistente de dados.
 - `OMEGA_CORS_ORIGINS`: lista separada por virgulas de origens autorizadas para o navegador; padrao `https://korczaktech.com.br`. Nao inclua caminhos ou barras finais.
 - `OMEGA_PUBLIC_KEYS_JSON`: chaves publicas dos clientes, agrupadas por aplicativo e identificador.
+- `ALPHA_CORE_APPLICATION`: identificador da aplicacao no Alpha Core; padrao `vault`.
+- `ALPHA_CORE_VERSION`: versao autorizada da aplicacao; padrao `0.1.0`.
 - `ALPHA_CORE_TOKEN`: JWT de servico emitido pelo Alpha Core.
 - `ALPHA_CORE_KEY_ID`: identificador da chave publica do servico cadastrada no Alpha Core.
 - `ALPHA_CORE_SIGNING_SEED_BASE64`: semente privada Ed25519 exclusiva do servico Omega.
 - `ALPHA_CORE_COMMIT_URL`: endpoint de callback de commits; possui padrao.
 - `ALPHA_CORE_INTROSPECTION_URL`: endpoint de introspeccao; possui padrao.
 
-O token de servico e emitido por `POST /api/v1/privado/armazenamento/servico/token`, apos cadastrar a chave publica e a versao Vault em `configuracao_sistema` no MongoDB do Alpha Core e reiniciar o Alpha Core. O token expira em 30 dias. A semente privada fica somente no ambiente do Omega.
+O token de servico e emitido por `POST /api/v1/privado/armazenamento/servico/token`, apos cadastrar a chave publica e a versao `0.1.0` para `vault` em `configuracao_sistema` no MongoDB do Alpha Core e reiniciar o Alpha Core. O identificador da chave (`ALPHA_CORE_KEY_ID`) deve ser o mesmo campo `identificador` do registro correspondente em `identidades_chaves`. A chave privada configurada em `ALPHA_CORE_SIGNING_SEED_BASE64` deve pertencer exclusivamente ao processo Omega. O token expira em 30 dias. A semente privada fica somente no ambiente do Omega.
 
 ## Validacao
 
