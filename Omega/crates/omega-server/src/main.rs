@@ -1996,6 +1996,16 @@ async fn run_garbage_collection(
     };
 
     let mut protegidos = leases.clone();
+    match state.replication.active_pairs() {
+        Ok(replicating) => protegidos.extend(replicating),
+        Err(error) => {
+            return error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "replicacao_outbox_indisponivel",
+                format!("GC bloqueado: outbox de replicacao indisponivel: {error}"),
+            );
+        }
+    }
     match state.commits.pending_references() {
         Ok(references) => protegidos.extend(references),
         Err(StoreError::Io(error)) => {

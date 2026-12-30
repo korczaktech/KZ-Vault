@@ -115,7 +115,10 @@ impl ReplicationOutbox {
                     File::open(&self.root)
                         .and_then(|directory| directory.sync_all())
                         .map_err(|sync_error| sync_error.to_string())?;
-                    continue;
+                    return Err(format!(
+                        "replication outbox job quarantined after corruption: {}",
+                        entry.path().display()
+                    ));
                 }
             };
             if job
@@ -127,6 +130,24 @@ impl ReplicationOutbox {
             }
         }
         Ok(jobs)
+    }
+
+    /// CAS references with unfinished peer delivery are GC roots.
+    pub fn active_pairs(&self) -> Result<std::collections::HashSet<(String, String)>, String> {
+        for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            if entry.path().extension().and_then(|value| value.to_str()) == Some("corrupt") {
+                return Err(format!(
+                    "corrupt replication outbox entry requires operator recovery: {}",
+                    entry.path().display()
+                ));
+            }
+        }
+        Ok(self
+            .pending()?
+            .into_iter()
+            .map(|job| (job.account_id, job.cas_id))
+            .collect())
     }
 
     pub fn mark_delivered(&self, account: &str, cas: &str, peer: &str) -> Result<(), String> {
@@ -256,4 +277,35 @@ mod tests {
             .unwrap();
         assert!(queue.pending().unwrap().is_empty());
     }
+    #[test]
+    fn outbox_expoe_cas_pendente_como_raiz_de_gc() {
+        let directory = tempdir().unwrap();
+        let queue = ReplicationOutbox::open(directory.path()).unwrap();
+        queue
+            .enqueue("account-a", &"c".repeat(64), &["https://node-a".to_owned()])
+            .unwrap();
+        assert!(queue
+            .active_pairs()
+            .unwrap()
+            .contains(&("account-a".to_owned(), "c".repeat(64))));
+    }
+
+    #[test]
+    fn outbox_corrompida_falha_fechado_apos_quarentena() {
+        let directory = tempdir().unwrap();
+        let queue = ReplicationOutbox::open(directory.path()).unwrap();
+        std::fs::write(directory.path().join("broken.json"), b"{").unwrap();
+        assert!(queue.active_pairs().is_err());
+        assert!(queue.active_pairs().is_err());
+        assert_eq!(
+            std::fs::read_dir(directory.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().and_then(|value| value.to_str()) == Some("corrupt"))
+                .count(),
+            1
+        );
+    }
+
+
 }
