@@ -2364,19 +2364,24 @@ fn verify_cluster_request(
     })?;
     if unix_now().abs_diff(timestamp_value) > 300
         || !(16..=128).contains(&nonce.len())
-        || !nonce.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        || !nonce
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
     {
         return Err(error_response(
-            StatusCode::UNAUTHORIZED, "requisicao_cluster_expirada", "Timestamp ou nonce fora dos limites"
+            StatusCode::UNAUTHORIZED,
+            "requisicao_cluster_expirada",
+            "Timestamp ou nonce fora dos limites",
         ));
     }
-    let expected = cluster_signature(secret, &timestamp, &nonce, &account_id, &cas_id, body).map_err(|error| {
-        error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "assinatura_cluster_falhou",
-            error,
-        )
-    })?;
+    let expected = cluster_signature(secret, &timestamp, &nonce, &account_id, &cas_id, body)
+        .map_err(|error| {
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "assinatura_cluster_falhou",
+                error,
+            )
+        })?;
     let expected_bytes = BASE64.decode(expected).map_err(|_| {
         error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2423,7 +2428,9 @@ fn verify_cluster_request(
         .is_some()
     {
         return Err(error_response(
-            StatusCode::CONFLICT, "requisicao_cluster_repetida", "Nonce de replicacao ja utilizado"
+            StatusCode::CONFLICT,
+            "requisicao_cluster_repetida",
+            "Nonce de replicacao ja utilizado",
         ));
     }
     Ok(())
@@ -4184,6 +4191,4 @@ mod tests {
         assert!(parse_http_range("bytes=0-1,4-5", 10).is_err());
         assert!(parse_http_range("items=0-1", 10).is_err());
     }
-
-
 }

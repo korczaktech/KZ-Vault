@@ -13,8 +13,7 @@ fn main() {
 
     let directory = tempfile::tempdir().expect("temporary storage directory");
     let storage = Arc::new(
-        Storage::open(directory.path(), StorageConfig::default())
-            .expect("open benchmark storage"),
+        Storage::open(directory.path(), StorageConfig::default()).expect("open benchmark storage"),
     );
     let started = Instant::now();
 
@@ -46,7 +45,9 @@ fn main() {
     });
 
     let elapsed = started.elapsed();
-    let report = storage.verify_integrity().expect("verify storage integrity");
+    let report = storage
+        .verify_integrity()
+        .expect("verify storage integrity");
     let chunks = WORKERS * CHUNKS_PER_WORKER;
     let bytes = chunks * CHUNK_SIZE;
     let mib_per_second = bytes as f64 / (1024.0 * 1024.0) / elapsed.as_secs_f64();
