@@ -1499,7 +1499,6 @@ fn make_cas_key(account: &AccountId, identifier: &[u8; 32]) -> Vec<u8> {
     key
 }
 
-
 const ERASURE_MANIFEST_MAGIC: &[u8; 8] = b"OMEGARS1";
 
 fn encode_erasure_manifest(segment_id: u64, shards: &crate::erasure::ShardSet) -> Vec<u8> {
