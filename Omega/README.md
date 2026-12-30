@@ -76,7 +76,7 @@ A verificacao de carga executada no CI usa oito workers concorrentes, grava e le
 
 ### Validacao automatizada da Fase 5
 
-Em 30/12/2026, o [Omega CI 52773756289](https://github.com/korczaktech/KZ-Vault/actions/runs/52773756289) passou integralmente: Rustfmt, Clippy com `-D warnings`, 70 testes do core, 45 testes do servidor, 8 testes WASM, benchmark de carga e verificacao WebAssembly. O benchmark processou 256 chunks cifrados (16 MiB) com oito workers, verificou 256 leituras e mediu 95,98 MiB/s no runner GitHub.
+Em 30/12/2026, o [Omega CI 52773756289](https://github.com/korczaktech/KZ-Vault/actions/runs/52773756289) passou integralmente: Rustfmt, Clippy com `-D warnings`, 70 testes do core, 45 testes do servidor, 8 testes WASM, benchmark de carga e verificacao WebAssembly. O benchmark processou 256 chunks cifrados (16 MiB) com oito workers, verificou 256 leituras e mediu 70,89 MiB/s no runner GitHub.
 
 O teste HTTP multi-no inicia duas instancias Omega e valida a replicacao assinada, persistencia remota, lease do receptor e confirmacao da outbox. O teste de recuperacao remove um packfile e dois dos seis shards; a inicializacao reconstroi o segmento com os quatro restantes.
 
