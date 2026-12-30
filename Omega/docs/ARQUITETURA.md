@@ -163,7 +163,7 @@ API HTTP, manifestos, validacao de arquivos, `409 MissingChunks`, commit idempot
 
 ## Fase 3 — Protocolo e integracao
 
-O servidor Axum expoe as rotas documentadas em `PROTOCOLO-HTTP.md`. Todas as rotas de dados exigem JWT do Alpha Core e assinatura Ed25519 no formato `ALPHA-CORE-REQUEST-V1`; o sujeito autenticado define o namespace da conta. O Omega valida a assinatura e o nonce localmente, e consulta o endpoint de introspeccao do Alpha Core para validar emissor, audiencia, expiracao, versao, chave, permissoes e revogacao. O cache local de introspeccao dura no maximo 30 segundos. Chaves publicas de clientes sao carregadas de `OMEGA_PUBLIC_KEYS_JSON`; o segredo HS256 permanece exclusivamente no Alpha Core.
+O servidor Axum expoe as rotas documentadas em `PROTOCOLO-HTTP.md`. Todas as rotas de dados exigem JWT do Alpha Core e assinatura Ed25519 no formato `ALPHA-CORE-REQUEST-V1`; o sujeito autenticado define o namespace da conta. O Omega valida a assinatura e o nonce localmente, e consulta o endpoint de introspeccao do Alpha Core para validar emissor, audiencia, expiracao, versao, chave, permissoes e revogacao. O cache local de introspeccao dura no maximo 30 segundos. As chaves publicas de clientes, o identificador da identidade de servico e a versao autorizada sao compilados no repositorio; somente o JWT de servico e a semente privada Ed25519 ficam nos secrets do Render. O segredo HS256 permanece exclusivamente no Alpha Core.
 
 O envio recebe exclusivamente payload cifrado pelo WASM. O cliente calcula o CAS, consulta `POST /api/v1/chunks/probe` e envia somente os payloads ausentes por `PUT /api/v1/chunks/{cas_id}`. A leitura por CAS devolve ciphertext opaco.
 
