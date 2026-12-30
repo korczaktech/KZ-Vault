@@ -11,7 +11,7 @@ O Omega e implementado em Rust. Esta pasta contem o motor, o servidor HTTP, a fr
 - Fase 2: 100% concluida (40% acumulado): derivacao BLAKE3 keyed, ChaCha20-Poly1305, CAS isolado por conta, FastCDC incremental e Bloom Filter v2 persistente.
 - Fase 3: 100% concluida (60% acumulado): API HTTP de chunks, consulta CAS, manifestos, validacao de chunks ausentes com HTTP 409, commit idempotente, outbox duravel, callbacks assincronos com retry/backoff, notificacao do cliente e integracao autenticada com Alpha Core.
 - Fase 4: 100% concluida (80% funcional acumulado).
-- Fase 5: 75% da fase concluida (95% funcional acumulado); Zero-Copy sendfile/splice pendente.
+- Fase 5: 100% concluida; Omega 100% funcional conforme o roadmap. Zero-Copy Linux HTTP/1.1 integrado com sendfile e fallback splice.
 
 ## Estrutura
 
@@ -58,9 +58,9 @@ Ultima validacao da Fase 3:
 
 Detalhes do protocolo, endpoints, cabecalhos e provisionamento estao em `docs/PROTOCOLO-HTTP.md` e `docs/CONTRATOS-ALPHA-CORE.md`.
 
-## Fase 5 — implementacao em validacao
+## Fase 5 — concluida
 
-O servidor agora oferece leitura HTTP Range para chunks CAS. O armazenamento valida o checksum BLAKE3 do payload completo com buffer de 64 KiB antes de devolver o intervalo solicitado. Isso preserva a integridade com memoria limitada, mas ainda nao e sendfile/splice: a arquitetura Axum atual nao expoe o descritor do socket ao handler e o workspace proibe unsafe.
+O download HTTP/1.1 no Linux agora usa Zero-Copy real: o servidor associa um descritor duplicado do socket TCP a cada conexao, valida o payload cifrado e transfere o intervalo do packfile diretamente ao socket com `sendfile(2)`. Se o kernel/arquivo/socket nao suportar `sendfile`, usa `splice(2)` atraves de pipe. O framing HTTP e preservado com chunked transfer; HTTP/2, plataformas sem essas syscalls e conexoes sem descritor disponivel usam o caminho bufferizado de 64 KiB. As chamadas usam wrappers seguros de `rustix`, sem `unsafe` no projeto. A verificacao BLAKE3 integral continua ocorrendo antes do envio, portanto a transferencia de rede evita a copia para buffer de usuario, mas a verificacao ainda faz uma leitura sequencial do payload.
 
 O `omega-core` expoe `ShardSet`, com codificacao Reed-Solomon, hash BLAKE3 por shard, descarte de shards corrompidos e reconstrucao com qualquer conjunto suficiente. A API `Storage::encode_cas_erasure_shards` integra o codec ao CAS e `Storage::reconstruct_cas_erasure_shards` valida a identidade CAS apos recuperar dados. O processamento de packfiles fechados grava sidecars persistentes 4+2 em `OMEGA_DATA_DIR/erasure`; na inicializacao, segmentos ausentes ou corrompidos podem ser reconstruidos com quatro shards validos. O GC remove sidecars quando remove o segmento correspondente.
 
@@ -76,8 +76,8 @@ A verificacao de carga executada no CI usa oito workers concorrentes, grava e le
 
 ### Validacao automatizada da Fase 5
 
-Em 30/12/2026, o [Omega CI 52768527073](https://github.com/korczaktech/KZ-Vault/actions/runs/52768527073) passou integralmente: Rustfmt, Clippy com `-D warnings`, 70 testes do core, 42 testes do servidor, 8 testes WASM, benchmark de carga e verificacao WebAssembly. O benchmark processou 256 chunks cifrados (16 MiB) com oito workers, verificou 256 leituras e mediu 104,89 MiB/s no runner GitHub.
+Em 30/12/2026, o [Omega CI 52772586512](https://github.com/korczaktech/KZ-Vault/actions/runs/52772586512) passou integralmente: Rustfmt, Clippy com `-D warnings`, 70 testes do core, 45 testes do servidor, 8 testes WASM, benchmark de carga e verificacao WebAssembly. O benchmark processou 256 chunks cifrados (16 MiB) com oito workers, verificou 256 leituras e mediu 92,97 MiB/s no runner GitHub.
 
 O teste HTTP multi-no inicia duas instancias Omega e valida a replicacao assinada, persistencia remota, lease do receptor e confirmacao da outbox. O teste de recuperacao remove um packfile e dois dos seis shards; a inicializacao reconstroi o segmento com os quatro restantes.
 
-**Limitacao ainda aberta:** Zero-Copy por sendfile/splice. HTTP Range funciona com buffer de 64 KiB e verificacao BLAKE3 integral, mas o handler Axum nao expoe o descritor do socket e o workspace proibe unsafe. Esse item permanece fora dos 100% ate uma refatoracao do transporte HTTP.
+**Zero-Copy validado:** teste HTTP real confirma download integral e `Range` via sendfile; testes de syscall validam envio direto com sendfile e transferencia via splice. O caminho otimizado e restrito a Linux/HTTP/1.1; demais transportes mantem fallback bufferizado.
