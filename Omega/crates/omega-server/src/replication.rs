@@ -133,21 +133,56 @@ impl ReplicationOutbox {
     }
 
     /// CAS references with unfinished peer delivery are GC roots.
-    pub fn active_pairs(&self) -> Result<std::collections::HashSet<(String, String)>, String> {
+    pub fn active_pairs(
+        &self,
+    ) -> Result<std::collections::HashSet<(String, String)>, String> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "replication outbox lock poisoned")?;
+        let mut active = std::collections::HashSet::new();
         for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
-            if entry.path().extension().and_then(|value| value.to_str()) == Some("corrupt") {
-                return Err(format!(
-                    "corrupt replication outbox entry requires operator recovery: {}",
-                    entry.path().display()
-                ));
+            let path = entry.path();
+            match path.extension().and_then(|value| value.to_str()) {
+                Some("corrupt") => {
+                    return Err(format!(
+                        "corrupt replication outbox entry requires operator recovery: {}",
+                        path.display()
+                    ));
+                }
+                Some("json") => {
+                    let bytes = fs::read(&path).map_err(|error| error.to_string())?;
+                    let job: ReplicationJob = match serde_json::from_slice(&bytes) {
+                        Ok(job) => job,
+                        Err(error) => {
+                            let quarantine = path.with_extension(format!(
+                                "{}.corrupt",
+                                uuid::Uuid::new_v4()
+                            ));
+                            fs::rename(&path, &quarantine)
+                                .map_err(|rename_error| rename_error.to_string())?;
+                            File::open(&self.root)
+                                .and_then(|directory| directory.sync_all())
+                                .map_err(|sync_error| sync_error.to_string())?;
+                            return Err(format!(
+                                "corrupt replication job {} quarantined: {error}",
+                                quarantine.display()
+                            ));
+                        }
+                    };
+                    if job
+                        .peers
+                        .iter()
+                        .any(|peer| !job.delivered_peers.contains(peer))
+                    {
+                        active.insert((job.account_id, job.cas_id));
+                    }
+                }
+                _ => {}
             }
         }
-        Ok(self
-            .pending()?
-            .into_iter()
-            .map(|job| (job.account_id, job.cas_id))
-            .collect())
+        Ok(active)
     }
 
     pub fn mark_delivered(&self, account: &str, cas: &str, peer: &str) -> Result<(), String> {
