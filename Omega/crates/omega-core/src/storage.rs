@@ -112,6 +112,14 @@ pub struct IntegrityReport {
     pub orphan_tail_segments_recovered: usize,
 }
 
+/// Arquivo e intervalo fisico de um payload CAS previamente validado por checksum.
+pub struct VerifiedCasFileRange {
+    pub file: File,
+    pub offset: u64,
+    pub length: u64,
+    pub total: u64,
+}
+
 /// Armazenamento append-only com indice redb, CAS por conta e Bloom Filter.
 pub struct Storage {
     root: PathBuf,
@@ -540,13 +548,13 @@ impl Storage {
     /// Reads a verified byte range from an encrypted CAS payload with bounded memory.
     /// The full payload is checksummed using a fixed-size buffer before the requested range is returned.
     /// Bounds are half-open: [start, end_exclusive).
-    pub fn get_by_cas_range(
+    pub fn open_by_cas_range(
         &self,
         account: &AccountId,
         identifier: &[u8; 32],
         start: u64,
         end_exclusive: u64,
-    ) -> Result<(Vec<u8>, u64), StorageError> {
+    ) -> Result<VerifiedCasFileRange, StorageError> {
         let _gc_guard = self
             .gc_gate
             .read()
@@ -673,16 +681,33 @@ impl Storage {
                 "checksum BLAKE3 do bloco nao confere".to_owned(),
             ));
         }
-        let range_len = usize::try_from(end_exclusive - start).map_err(|_| {
-            StorageError::InvalidConfiguration("intervalo grande demais para este processo")
-        })?;
-        let mut range = vec![0_u8; range_len];
         let range_offset = payload_offset
             .checked_add(start)
             .ok_or_else(|| StorageError::Corrupt("offset do intervalo excedido".to_owned()))?;
         file.seek(SeekFrom::Start(range_offset))?;
-        file.read_exact(&mut range)?;
-        Ok((range, payload_len))
+        Ok(VerifiedCasFileRange {
+            file,
+            offset: range_offset,
+            length: end_exclusive - start,
+            total: payload_len,
+        })
+    }
+
+    /// Le um intervalo validado para consumidores que precisam de bytes em memoria.
+    pub fn get_by_cas_range(
+        &self,
+        account: &AccountId,
+        identifier: &[u8; 32],
+        start: u64,
+        end_exclusive: u64,
+    ) -> Result<(Vec<u8>, u64), StorageError> {
+        let mut range = self.open_by_cas_range(account, identifier, start, end_exclusive)?;
+        let length = usize::try_from(range.length).map_err(|_| {
+            StorageError::InvalidConfiguration("intervalo grande demais para este processo")
+        })?;
+        let mut payload = vec![0_u8; length];
+        range.file.read_exact(&mut payload)?;
+        Ok((payload, range.total))
     }
 
     /// Consulta somente a probabilidade de existencia de um identificador CAS.
