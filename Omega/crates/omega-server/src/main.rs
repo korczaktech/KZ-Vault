@@ -3521,6 +3521,38 @@ mod tests {
         assert_eq!(payload.as_ref(), encrypted.as_slice());
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn download_http11_real_usa_sendfile_e_preserva_payload_cas() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let account = AccountId::new("conta-teste").unwrap();
+        let key = AccountMasterKey::from_slice(&[7_u8; 32]).unwrap();
+        let encrypted = encrypt_chunk(&account, &key, b"download via sendfile").unwrap();
+        let cas = hex::encode(encrypted_content_id(&encrypted).unwrap());
+        state.storage.put_encrypted_payload(&account, &encrypted).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router =
+            build_router(state).into_make_service_with_connect_info::<ConnectionSocket>();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let path = format!("/api/v1/chunks/{cas}");
+        let signed = signed_request("GET", &path, Vec::new(), "application/octet-stream");
+        let response = reqwest::Client::new()
+            .get(format!("http://{address}{path}"))
+            .headers(signed.headers().clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), encrypted.as_slice());
+        server.abort();
+    }
+
     #[tokio::test]
     async fn cliente_pode_antecipar_callback_de_commit_pendente() {
         let directory = tempfile::tempdir().unwrap();
