@@ -1724,16 +1724,18 @@ fn zero_copy_body(socket: Arc<tokio::net::TcpStream>, verified: VerifiedCasFileR
         if let Some((socket, verified)) = state {
             transfer_zero_copy(socket, verified).await?;
         }
-        Ok::<_, std::io::Error>(None::<(Bytes, Option<(Arc<tokio::net::TcpStream>, VerifiedCasFileRange)>)>)
+        Ok::<_, std::io::Error>(
+            None::<(
+                Bytes,
+                Option<(Arc<tokio::net::TcpStream>, VerifiedCasFileRange)>,
+            )>,
+        )
     });
     Body::from_stream(stream)
 }
 
 #[cfg(target_os = "linux")]
-async fn write_all_socket(
-    socket: &tokio::net::TcpStream,
-    mut bytes: &[u8],
-) -> std::io::Result<()> {
+async fn write_all_socket(socket: &tokio::net::TcpStream, mut bytes: &[u8]) -> std::io::Result<()> {
     while !bytes.is_empty() {
         socket.writable().await?;
         match socket.try_write(bytes) {
