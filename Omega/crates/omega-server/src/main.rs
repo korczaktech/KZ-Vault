@@ -1649,10 +1649,9 @@ async fn download_chunk(
                 range.is_some(),
             );
             response.headers_mut().remove("content-length");
-            response.headers_mut().insert(
-                "transfer-encoding",
-                HeaderValue::from_static("chunked"),
-            );
+            response
+                .headers_mut()
+                .insert("transfer-encoding", HeaderValue::from_static("chunked"));
             return response;
         }
     }
@@ -1721,15 +1720,12 @@ fn set_download_headers(
 
 #[cfg(target_os = "linux")]
 fn zero_copy_body(socket: Arc<tokio::net::TcpStream>, verified: VerifiedCasFileRange) -> Body {
-    let stream = futures_util::stream::try_unfold(
-        Some((socket, verified)),
-        |state| async move {
-            if let Some((socket, verified)) = state {
-                transfer_zero_copy(socket, verified).await?;
-            }
-            Ok::<_, std::io::Error>(None::<(Bytes, ())>)
-        },
-    );
+    let stream = futures_util::stream::try_unfold(Some((socket, verified)), |state| async move {
+        if let Some((socket, verified)) = state {
+            transfer_zero_copy(socket, verified).await?;
+        }
+        Ok::<_, std::io::Error>(None::<(Bytes, ())>)
+    });
     Body::from_stream(stream)
 }
 
@@ -3544,12 +3540,14 @@ mod tests {
         let key = AccountMasterKey::from_slice(&[7_u8; 32]).unwrap();
         let encrypted = encrypt_chunk(&account, &key, b"download via sendfile").unwrap();
         let cas = hex::encode(encrypted_content_id(&encrypted).unwrap());
-        state.storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let router =
-            build_router(state).into_make_service_with_connect_info::<ConnectionSocket>();
+        let router = build_router(state).into_make_service_with_connect_info::<ConnectionSocket>();
         let server = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });
@@ -3563,7 +3561,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
-        assert_eq!(response.bytes().await.unwrap().as_ref(), encrypted.as_slice());
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            encrypted.as_slice()
+        );
         server.abort();
     }
 
