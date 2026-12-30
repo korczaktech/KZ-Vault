@@ -4683,12 +4683,12 @@ mod tests {
         };
 
         let receiver = tokio::spawn(async move {
-            let mut bytes = vec![0_u8; 12];
+            let mut bytes = vec![0_u8; 17];
             client.read_exact(&mut bytes).await.unwrap();
             bytes
         });
         transfer_zero_copy(socket, verified).await.unwrap();
-        assert_eq!(receiver.await.unwrap(), b"789abcdefghi");
+        assert_eq!(receiver.await.unwrap(), b"C\\r\\n789abcdefghi\\r\\n");
     }
 
     #[cfg(target_os = "linux")]
