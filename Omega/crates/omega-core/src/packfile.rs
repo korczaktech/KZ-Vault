@@ -125,6 +125,24 @@ impl SegmentManager {
         self.active.as_ref().map(|segment| segment.id)
     }
 
+    pub(crate) fn closed_segment_paths(&self) -> io::Result<Vec<(u64, PathBuf)>> {
+        let active_id = self.active_segment_id();
+        let mut segments = Vec::new();
+        for entry in fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if let Some(id) = segment_id(&entry.path()) {
+                if Some(id) != active_id {
+                    segments.push((id, entry.path()));
+                }
+            }
+        }
+        segments.sort_by_key(|(id, _)| *id);
+        Ok(segments)
+    }
+
     pub(crate) fn remove_unreferenced(
         &self,
         referenced: &std::collections::HashSet<u64>,

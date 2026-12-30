@@ -149,6 +149,7 @@ impl Storage {
 
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(&root)?;
+        recover_erasure_archives(&root)?;
         let index_path = root.join("index.redb");
         let rebuild_marker = root.join("index.rebuild");
         let mut index_needs_rebuild = !index_path.exists() || rebuild_marker.exists();
@@ -187,6 +188,7 @@ impl Storage {
             File::open(&root)?.sync_all()?;
         }
         let recovered_orphan_segments = segments.remove_unreferenced(&index.segment_ids()?)?;
+        cleanup_erasure_archives(&root, &index.segment_ids()?)?;
         let recovered_tail_segments = segments
             .recover_unindexed_tails(&index.segment_ranges()?)
             .map_err(|error| {
@@ -481,6 +483,37 @@ impl Storage {
             ));
         }
         Ok(payload)
+    }
+
+    /// Encodes every closed packfile into durable Reed-Solomon parity sidecars.
+    /// The active segment is excluded; repeated calls skip already verified archives.
+    pub fn process_closed_segments_erasure(&self) -> Result<usize, StorageError> {
+        let _gc_guard = self
+            .gc_gate
+            .read()
+            .map_err(|_| StorageError::Corrupt("trava de GC envenenada".to_owned()))?;
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .map_err(|_| StorageError::Corrupt("trava de escrita envenenada".to_owned()))?;
+        let closed = self
+            .segments
+            .lock()
+            .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
+            .closed_segment_paths()?;
+        let mut processed = 0;
+        for (segment_id, path) in closed {
+            let bytes = fs::read(&path)?;
+            if bytes.is_empty() {
+                continue;
+            }
+            let shards = crate::erasure::ShardSet::encode(&bytes, 4, 2)
+                .map_err(|error| StorageError::Corrupt(format!("falha Reed-Solomon: {error}")))?;
+            if persist_erasure_archive(&self.root, segment_id, &shards)? {
+                processed += 1;
+            }
+        }
+        Ok(processed)
     }
 
     /// Returns the physical payload length for an account-scoped CAS identifier.
@@ -951,6 +984,7 @@ impl Storage {
             .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?;
         packs.remove_unreferenced(&self.index.segment_ids()?)?;
         drop(packs);
+        cleanup_erasure_archives(&self.root, &self.index.segment_ids()?)?;
         self.trigger_gc_failpoint(4)?;
         clear_gc_tombstones(&self.root)?;
         Ok(removed)
@@ -1463,6 +1497,236 @@ fn make_cas_key(account: &AccountId, identifier: &[u8; 32]) -> Vec<u8> {
     key.extend_from_slice(account_bytes);
     key.extend_from_slice(identifier);
     key
+}
+
+
+const ERASURE_MANIFEST_MAGIC: &[u8; 8] = b"OMEGARS1";
+
+fn encode_erasure_manifest(segment_id: u64, shards: &crate::erasure::ShardSet) -> Vec<u8> {
+    let mut manifest = Vec::with_capacity(67 + shards.shard_hashes.len() * 32);
+    manifest.extend_from_slice(ERASURE_MANIFEST_MAGIC);
+    manifest.extend_from_slice(&segment_id.to_be_bytes());
+    manifest.extend_from_slice(&shards.original_len.to_be_bytes());
+    manifest.push(shards.data_shards as u8);
+    manifest.push(shards.parity_shards as u8);
+    manifest.extend_from_slice(&(shards.shard_size as u64).to_be_bytes());
+    manifest.extend_from_slice(&shards.payload_hash);
+    manifest.push(shards.shard_hashes.len() as u8);
+    for hash in &shards.shard_hashes {
+        manifest.extend_from_slice(hash);
+    }
+    manifest
+}
+
+fn decode_erasure_manifest(
+    bytes: &[u8],
+) -> Result<(u64, crate::erasure::ShardSet), StorageError> {
+    const HEADER_SIZE: usize = 8 + 8 + 8 + 1 + 1 + 8 + 32 + 1;
+    if bytes.len() < HEADER_SIZE || &bytes[..8] != ERASURE_MANIFEST_MAGIC {
+        return Err(StorageError::Corrupt("manifest Reed-Solomon invalido".to_owned()));
+    }
+    let mut cursor = 8;
+    let segment_id = read_manifest_u64(bytes, &mut cursor)?;
+    let original_len = read_manifest_u64(bytes, &mut cursor)?;
+    let data_shards = usize::from(bytes[cursor]);
+    cursor += 1;
+    let parity_shards = usize::from(bytes[cursor]);
+    cursor += 1;
+    let shard_size = usize::try_from(read_manifest_u64(bytes, &mut cursor)?)
+        .map_err(|_| StorageError::Corrupt("tamanho de shard excede usize".to_owned()))?;
+    let mut payload_hash = [0_u8; 32];
+    payload_hash.copy_from_slice(&bytes[cursor..cursor + 32]);
+    cursor += 32;
+    let shard_count = usize::from(bytes[cursor]);
+    cursor += 1;
+    if data_shards == 0
+        || parity_shards == 0
+        || data_shards + parity_shards != shard_count
+        || shard_count > 24
+        || bytes.len() != cursor + shard_count * 32
+        || shard_size == 0
+    {
+        return Err(StorageError::Corrupt("geometria do manifest Reed-Solomon invalida".to_owned()));
+    }
+    let mut shard_hashes = Vec::with_capacity(shard_count);
+    for _ in 0..shard_count {
+        let mut hash = [0_u8; 32];
+        hash.copy_from_slice(&bytes[cursor..cursor + 32]);
+        cursor += 32;
+        shard_hashes.push(hash);
+    }
+    let shards = crate::erasure::ShardSet {
+        version: 1,
+        original_len,
+        data_shards,
+        parity_shards,
+        shard_size,
+        payload_hash,
+        shard_hashes,
+        shards: vec![Vec::new(); shard_count],
+    };
+    Ok((segment_id, shards))
+}
+
+fn read_manifest_u64(bytes: &[u8], cursor: &mut usize) -> Result<u64, StorageError> {
+    let end = cursor
+        .checked_add(8)
+        .ok_or_else(|| StorageError::Corrupt("offset do manifest excedido".to_owned()))?;
+    let value = bytes
+        .get(*cursor..end)
+        .ok_or_else(|| StorageError::Corrupt("manifest Reed-Solomon truncado".to_owned()))?;
+    *cursor = end;
+    Ok(u64::from_be_bytes(
+        value
+            .try_into()
+            .expect("fatia de oito bytes validada"),
+    ))
+}
+
+fn erasure_archive_path(root: &Path, segment_id: u64) -> PathBuf {
+    root.join("erasure")
+        .join(format!("segment-{segment_id:016x}"))
+}
+
+fn persist_erasure_archive(
+    root: &Path,
+    segment_id: u64,
+    shards: &crate::erasure::ShardSet,
+) -> Result<bool, StorageError> {
+    let directory = erasure_archive_path(root, segment_id);
+    fs::create_dir_all(&directory)?;
+    let manifest = encode_erasure_manifest(segment_id, shards);
+    let manifest_path = directory.join("manifest.bin");
+    if fs::read(&manifest_path).is_ok_and(|existing| existing == manifest) {
+        let mut valid = true;
+        for (index, expected_hash) in shards.shard_hashes.iter().enumerate() {
+            let path = directory.join(format!("shard-{index:02}.bin"));
+            match fs::read(path) {
+                Ok(bytes)
+                    if bytes.len() == shards.shard_size
+                        && blake3::hash(&bytes).as_bytes() == expected_hash => {}
+                _ => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if valid {
+            return Ok(false);
+        }
+    }
+    for (index, shard) in shards.shards.iter().enumerate() {
+        write_file_atomic(
+            &directory.join(format!("shard-{index:02}.bin")),
+            shard,
+        )?;
+    }
+    write_file_atomic(&manifest_path, &manifest)?;
+    if let Some(parent) = directory.parent() {
+        File::open(parent)?.sync_all()?;
+    }
+    Ok(true)
+}
+
+fn read_erasure_archive(
+    directory: &Path,
+) -> Result<(u64, crate::erasure::ShardSet, Vec<Option<Vec<u8>>>), StorageError> {
+    let manifest = fs::read(directory.join("manifest.bin"))?;
+    let (segment_id, shards) = decode_erasure_manifest(&manifest)?;
+    let mut supplied = Vec::with_capacity(shards.shard_hashes.len());
+    for index in 0..shards.shard_hashes.len() {
+        let path = directory.join(format!("shard-{index:02}.bin"));
+        match fs::read(path) {
+            Ok(bytes) => supplied.push(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => supplied.push(None),
+            Err(error) => return Err(StorageError::Io(error)),
+        }
+    }
+    Ok((segment_id, shards, supplied))
+}
+
+fn recover_erasure_archives(root: &Path) -> Result<usize, StorageError> {
+    let archive_root = root.join("erasure");
+    if !archive_root.exists() {
+        return Ok(0);
+    }
+    let packs = root.join("packs");
+    fs::create_dir_all(&packs)?;
+    let mut recovered = 0;
+    for entry in fs::read_dir(&archive_root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let directory = entry.path();
+        if !directory.join("manifest.bin").exists() {
+            continue;
+        }
+        let (segment_id, shards, supplied) = read_erasure_archive(&directory)?;
+        let pack_path = packs.join(format!("pack-{segment_id:016x}.pack"));
+        let healthy = match fs::read(&pack_path) {
+            Ok(bytes) => blake3::hash(&bytes).as_bytes() == &shards.payload_hash,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(StorageError::Io(error)),
+        };
+        if healthy {
+            continue;
+        }
+        let restored = shards
+            .reconstruct(supplied)
+            .map_err(|error| StorageError::Corrupt(format!("falha ao recuperar packfile {segment_id}: {error}")))?;
+        write_file_atomic(&pack_path, &restored)?;
+        recovered += 1;
+    }
+    Ok(recovered)
+}
+
+fn cleanup_erasure_archives(
+    root: &Path,
+    referenced_segments: &HashSet<u64>,
+) -> Result<(), StorageError> {
+    let archive_root = root.join("erasure");
+    if !archive_root.exists() {
+        return Ok(());
+    }
+    let mut removed = false;
+    for entry in fs::read_dir(&archive_root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(hex_id) = name.strip_prefix("segment-") else {
+            continue;
+        };
+        let Ok(segment_id) = u64::from_str_radix(hex_id, 16) else {
+            continue;
+        };
+        if !referenced_segments.contains(&segment_id) {
+            fs::remove_dir_all(entry.path())?;
+            removed = true;
+        }
+    }
+    if removed {
+        File::open(&archive_root)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| StorageError::Corrupt("caminho de arquivo sem diretorio pai".to_owned()))?;
+    fs::create_dir_all(parent)?;
+    let temporary = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = File::create(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&temporary, path)?;
+    File::open(parent)?.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2611,4 +2875,63 @@ mod tests {
             .unwrap();
         assert_eq!(recovered, encrypted);
     }
+
+    #[test]
+    fn closed_packfile_erasure_archive_recovers_missing_segment() {
+        let directory = tempdir().expect("diretorio temporario");
+        let config = StorageConfig {
+            max_segment_size: 256,
+            max_block_size: 1024,
+        };
+        let account = account();
+        let key = master_key();
+        let mut cas_ids = Vec::new();
+        let mut encrypted_payloads = Vec::new();
+        {
+            let storage = Storage::open(directory.path(), config.clone()).unwrap();
+            for index in 0..4 {
+                let plaintext = format!("closed-packfile-payload-{index}");
+                let encrypted = encrypt_chunk(&account, &key, plaintext.as_bytes()).unwrap();
+                let cas = encrypted_content_id(&encrypted).unwrap();
+                storage.put_encrypted_payload(&account, &encrypted).unwrap();
+                cas_ids.push(cas);
+                encrypted_payloads.push(encrypted);
+            }
+            assert!(storage.process_closed_segments_erasure().unwrap() > 0);
+            assert_eq!(storage.process_closed_segments_erasure().unwrap(), 0);
+        }
+
+        let archive_root = directory.path().join("erasure");
+        let archive = fs::read_dir(&archive_root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|entry| entry.file_type().unwrap().is_dir())
+            .expect("archive sidecar");
+        let segment_id = u64::from_str_radix(
+            archive
+                .file_name()
+                .to_str()
+                .unwrap()
+                .strip_prefix("segment-")
+                .unwrap(),
+            16,
+        )
+        .unwrap();
+        fs::remove_file(
+            directory
+                .path()
+                .join("packs")
+                .join(format!("pack-{segment_id:016x}.pack")),
+        )
+        .unwrap();
+        fs::remove_file(archive.path().join("shard-00.bin")).unwrap();
+        fs::remove_file(archive.path().join("shard-05.bin")).unwrap();
+
+        let reopened = Storage::open(directory.path(), config).unwrap();
+        for (cas, encrypted) in cas_ids.iter().zip(encrypted_payloads.iter()) {
+            assert_eq!(reopened.get_by_cas(&account, cas).unwrap(), *encrypted);
+        }
+    }
+
+
 }
