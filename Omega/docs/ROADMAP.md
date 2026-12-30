@@ -98,7 +98,14 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 - [ ] Processamento assincrono e redundancia multi-no (5%)
 - [ ] Integracao final, testes de carga e preparacao para producao (5%)
 
-**Estado:** nao iniciada. Nenhuma funcionalidade da Fase 5 foi antecipada nesta entrega.
+**Estado:** em andamento; os entregaveis ainda nao estao concluidos.
+
+- HTTP Range esta implementado com leitura em buffer limitado e verificacao BLAKE3 integral. O envio zero-copy com sendfile/splice nao esta implementado no handler Axum atual.
+- O codec Reed-Solomon e a API de codificacao/reconstrucao CAS estao implementados e testados; a persistencia automatica das paridades e a reparacao dos packfiles continuam pendentes.
+- A outbox persistente, o worker assincrono e a replicacao autenticada de payloads cifrados entre peers foram implementados; a validacao automatizada ainda esta em curso.
+- O benchmark concorrente de armazenamento foi adicionado ao CI; seu resultado precisa ser validado junto com os demais jobs.
+
+Nenhum dos quatro itens de 5% deve ser marcado como concluido ate que todos os criterios de aceite correspondentes estejam implementados e validados.
 
 ## Regra de conclusao
 

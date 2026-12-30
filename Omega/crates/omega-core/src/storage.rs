@@ -449,6 +449,39 @@ impl Storage {
         self.get(account, block_id)
     }
 
+    /// Encodes an account-scoped encrypted CAS payload into Reed-Solomon shards.
+    pub fn encode_cas_erasure_shards(
+        &self,
+        account: &AccountId,
+        identifier: &[u8; 32],
+        data_shards: usize,
+        parity_shards: usize,
+    ) -> Result<crate::erasure::ShardSet, StorageError> {
+        let payload = self.get_by_cas(account, identifier)?;
+        crate::erasure::ShardSet::encode(&payload, data_shards, parity_shards)
+            .map_err(|error| StorageError::Corrupt(format!("falha Reed-Solomon: {error}")))
+    }
+
+    /// Reconstructs encrypted CAS bytes from shards and verifies the account-scoped CAS identity.
+    pub fn reconstruct_cas_erasure_shards(
+        &self,
+        identifier: &[u8; 32],
+        shard_set: &crate::erasure::ShardSet,
+        supplied: Vec<Option<Vec<u8>>>,
+    ) -> Result<Vec<u8>, StorageError> {
+        let payload = shard_set
+            .reconstruct(supplied)
+            .map_err(|error| StorageError::Corrupt(format!("falha na reconstrucao Reed-Solomon: {error}")))?;
+        let actual = encrypted_content_id(&payload)
+            .map_err(|error| StorageError::Corrupt(format!("payload cifrado reconstruido invalido: {error}")))?;
+        if &actual != identifier {
+            return Err(StorageError::Corrupt(
+                "CAS reconstruido nao corresponde ao identificador solicitado".to_owned(),
+            ));
+        }
+        Ok(payload)
+    }
+
     /// Returns the physical payload length for an account-scoped CAS identifier.
     pub fn get_by_cas_len(
         &self,
@@ -2552,4 +2585,25 @@ mod tests {
                 .is_err()
         );
     }
+    #[test]
+    fn storage_codifica_e_reconstroi_cas_com_reed_solomon() {
+        let directory = tempdir().expect("diretorio temporario");
+        let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
+        let account = account();
+        let encrypted = encrypt_chunk(&account, &master_key(), b"payload protegido por shards").unwrap();
+        let cas = encrypted_content_id(&encrypted).unwrap();
+        storage.put_encrypted_payload(&account, &encrypted).unwrap();
+        let shard_set = storage
+            .encode_cas_erasure_shards(&account, &cas, 4, 2)
+            .unwrap();
+        let mut supplied = shard_set.shards.iter().cloned().map(Some).collect::<Vec<_>>();
+        supplied[0] = None;
+        supplied[4] = None;
+        let recovered = storage
+            .reconstruct_cas_erasure_shards(&cas, &shard_set, supplied)
+            .unwrap();
+        assert_eq!(recovered, encrypted);
+    }
+
+
 }

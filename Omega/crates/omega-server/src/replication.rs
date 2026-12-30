@@ -21,6 +21,15 @@ pub struct ReplicationOutbox {
 impl ReplicationOutbox {
     pub fn open(root: impl AsRef<Path>) -> Result<Self, String> {
         fs::create_dir_all(root.as_ref()).map_err(|error| error.to_string())?;
+        for entry in fs::read_dir(root.as_ref()).map_err(|error| error.to_string())? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            if entry.path().extension().and_then(|value| value.to_str()) == Some("tmp") {
+                fs::remove_file(entry.path()).map_err(|error| error.to_string())?;
+            }
+        }
+        File::open(root.as_ref())
+            .and_then(|directory| directory.sync_all())
+            .map_err(|error| error.to_string())?;
         Ok(Self {
             root: root.as_ref().to_path_buf(),
             lock: Mutex::new(()),
@@ -37,28 +46,33 @@ impl ReplicationOutbox {
     }
 
     pub fn enqueue(&self, account: &str, cas: &str, peers: &[String]) -> Result<(), String> {
-        if account.is_empty() || cas.len() != 64 || peers.is_empty() {
+        if account.is_empty()
+            || cas.len() != 64
+            || !cas.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || peers.is_empty()
+        {
             return Err("invalid replication job".to_owned());
         }
+        let canonical_cas = cas.to_ascii_lowercase();
         let _guard = self
             .lock
             .lock()
             .map_err(|_| "replication outbox lock poisoned")?;
-        let path = self.path_for(account, cas);
+        let path = self.path_for(account, &canonical_cas);
         let mut job = if path.exists() {
             let bytes = fs::read(&path).map_err(|error| error.to_string())?;
             serde_json::from_slice::<ReplicationJob>(&bytes).map_err(|error| error.to_string())?
         } else {
             ReplicationJob {
                 account_id: account.to_owned(),
-                cas_id: cas.to_ascii_lowercase(),
+                cas_id: canonical_cas.clone(),
                 peers: Vec::new(),
                 delivered_peers: Vec::new(),
                 attempts: 0,
                 next_attempt_unix: 0,
             }
         };
-        if job.account_id != account || job.cas_id != cas.to_ascii_lowercase() {
+        if job.account_id != account || job.cas_id != canonical_cas {
             return Err("replication outbox key collision".to_owned());
         }
         for peer in peers {
@@ -86,12 +100,25 @@ impl ReplicationOutbox {
                 continue;
             }
             let bytes = fs::read(entry.path()).map_err(|error| error.to_string())?;
-            let job: ReplicationJob = serde_json::from_slice(&bytes).map_err(|error| {
-                format!(
-                    "corrupt replication job {}: {error}",
-                    entry.path().display()
-                )
-            })?;
+            let job: ReplicationJob = match serde_json::from_slice(&bytes) {
+                Ok(job) => job,
+                Err(error) => {
+                    let quarantine = entry.path().with_extension(format!(
+                        "{}.corrupt",
+                        uuid::Uuid::new_v4()
+                    ));
+                    fs::rename(entry.path(), quarantine).map_err(|rename_error| {
+                        format!(
+                            "corrupt replication job {}: {error}; quarantine failed: {rename_error}",
+                            entry.path().display()
+                        )
+                    })?;
+                    File::open(&self.root)
+                        .and_then(|directory| directory.sync_all())
+                        .map_err(|sync_error| sync_error.to_string())?;
+                    continue;
+                }
+            };
             if job
                 .peers
                 .iter()
@@ -215,4 +242,21 @@ mod tests {
             .unwrap();
         assert_eq!(queue.pending().unwrap()[0].peers.len(), 2);
     }
+    #[test]
+    fn outbox_normaliza_cas_hexadecimal_antes_de_indexar_job() {
+        let directory = tempdir().unwrap();
+        let queue = ReplicationOutbox::open(directory.path()).unwrap();
+        let upper = "AB".repeat(32);
+        queue
+            .enqueue("account-a", &upper, &["https://node-a".to_owned()])
+            .unwrap();
+        let job = queue.pending().unwrap().pop().unwrap();
+        assert_eq!(job.cas_id, "ab".repeat(32));
+        queue
+            .mark_delivered("account-a", &job.cas_id, "https://node-a")
+            .unwrap();
+        assert!(queue.pending().unwrap().is_empty());
+    }
+
+
 }

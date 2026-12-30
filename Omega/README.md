@@ -62,7 +62,7 @@ Detalhes do protocolo, endpoints, cabecalhos e provisionamento estao em `docs/PR
 
 O servidor agora oferece leitura HTTP Range para chunks CAS. O armazenamento valida o checksum BLAKE3 do payload completo com buffer de 64 KiB antes de devolver o intervalo solicitado. Isso preserva a integridade com memoria limitada, mas ainda nao e sendfile/splice: a arquitetura Axum atual nao expoe o descritor do socket ao handler e o workspace proibe unsafe.
 
-O `omega-core` expoe `ShardSet`, com codificacao Reed-Solomon, hash BLAKE3 por shard, descarte de shards corrompidos e reconstrucao com qualquer conjunto suficiente. O codec ainda nao esta integrado a persistencia automatica de paridade dos packfiles; por isso, nao deve ser tratado como redundancia de armazenamento concluida.
+O `omega-core` expoe `ShardSet`, com codificacao Reed-Solomon, hash BLAKE3 por shard, descarte de shards corrompidos e reconstrucao com qualquer conjunto suficiente. A API `Storage::encode_cas_erasure_shards` integra o codec ao CAS e `Storage::reconstruct_cas_erasure_shards` valida a identidade CAS apos recuperar dados. A persistencia automatica das paridades e a reparacao de packfiles ainda nao estao implementadas; portanto, a redundancia por erasure coding continua incompleta.
 
 A replicacao multi-no usa uma outbox duravel em `OMEGA_DATA_DIR/replication`, envio assincrono de payloads cifrados, autenticacao HMAC-SHA256 com timestamp/nonce e retry com backoff. Os nos receptores validam o CAS contra o payload cifrado antes de persistir. A replicacao e opt-in.
 

@@ -131,26 +131,41 @@ impl AppConfig {
             .parse()
             .map_err(|_| "OMEGA_BIND invalido".to_owned())?;
 
-        let replication_peers = std::env::var("OMEGA_REPLICATION_PEERS")
+        let configured_peers = std::env::var("OMEGA_REPLICATION_PEERS")
             .unwrap_or_default()
             .split(',')
             .map(str::trim)
             .filter(|peer| !peer.is_empty())
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        if replication_peers.len() > 16 {
+        if configured_peers.len() > 16 {
             return Err("OMEGA_REPLICATION_PEERS aceita no maximo 16 nos".to_owned());
         }
+        let mut replication_peers = Vec::with_capacity(configured_peers.len());
         let mut unique_peers = HashSet::new();
-        for peer in &replication_peers {
-            if (!peer.starts_with("https://") && !peer.starts_with("http://127.0.0.1"))
-                || !unique_peers.insert(peer.trim_end_matches('/').to_owned())
+        for peer in configured_peers {
+            let parsed = reqwest::Url::parse(&peer)
+                .map_err(|_| format!("URL de peer invalida: {peer}"))?;
+            let secure = parsed.scheme() == "https";
+            let loopback = parsed.scheme() == "http"
+                && matches!(parsed.host_str(), Some("127.0.0.1") | Some("[::1]"));
+            if (!secure && !loopback)
+                || parsed.path() != "/"
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
             {
                 return Err(
-                    "peer de replicacao invalido ou duplicado; use HTTPS e URLs de origem"
+                    "peer deve ser uma URL de origem HTTPS (HTTP apenas loopback), sem credenciais ou caminho"
                         .to_owned(),
                 );
             }
+            let origin = parsed.origin().ascii_serialization();
+            if !unique_peers.insert(origin.clone()) {
+                return Err("OMEGA_REPLICATION_PEERS contem origem duplicada".to_owned());
+            }
+            replication_peers.push(origin);
         }
         let cluster_secret = match std::env::var("OMEGA_CLUSTER_SECRET_BASE64") {
             Ok(encoded) => {
