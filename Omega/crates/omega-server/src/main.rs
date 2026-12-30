@@ -1649,6 +1649,10 @@ async fn download_chunk(
                 range.is_some(),
             );
             response.headers_mut().remove("content-length");
+            response.headers_mut().insert(
+                "transfer-encoding",
+                HeaderValue::from_static("chunked"),
+            );
             return response;
         }
     }
@@ -1717,10 +1721,15 @@ fn set_download_headers(
 
 #[cfg(target_os = "linux")]
 fn zero_copy_body(socket: Arc<tokio::net::TcpStream>, verified: VerifiedCasFileRange) -> Body {
-    let stream = futures_util::stream::once(async move {
-        transfer_zero_copy(socket, verified).await?;
-        Ok::<Bytes, std::io::Error>(Bytes::new())
-    });
+    let stream = futures_util::stream::try_unfold(
+        Some((socket, verified)),
+        |state| async move {
+            if let Some((socket, verified)) = state {
+                transfer_zero_copy(socket, verified).await?;
+            }
+            Ok::<_, std::io::Error>(None::<(Bytes, ())>)
+        },
+    );
     Body::from_stream(stream)
 }
 
