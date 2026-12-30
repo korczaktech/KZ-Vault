@@ -1715,7 +1715,10 @@ fn set_download_headers(
 }
 
 #[cfg(target_os = "linux")]
-fn zero_copy_body(socket: Arc<OwnedFd>, verified: VerifiedCasFileRange) -> Body {
+fn zero_copy_body(
+    socket: Arc<tokio::net::TcpStream>,
+    verified: VerifiedCasFileRange,
+) -> Body {
     let stream = futures_util::stream::once(async move {
         transfer_zero_copy(socket, verified).await?;
         Ok::<Bytes, std::io::Error>(Bytes::new())
