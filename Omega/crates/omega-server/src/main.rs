@@ -24,14 +24,14 @@ use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use hmac::{Hmac, Mac};
 #[cfg(test)]
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use omega_core::{AccountId, Storage, StorageConfig, StorageError, encrypted_content_id};
+use replication::ReplicationOutbox;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use hmac::{Hmac, Mac};
-use replication::ReplicationOutbox;
 use tokio::net::TcpListener;
 use tokio::time::sleep;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
@@ -146,19 +146,25 @@ impl AppConfig {
             if (!peer.starts_with("https://") && !peer.starts_with("http://127.0.0.1"))
                 || !unique_peers.insert(peer.trim_end_matches('/').to_owned())
             {
-                return Err("peer de replicacao invalido ou duplicado; use HTTPS e URLs de origem".to_owned());
+                return Err(
+                    "peer de replicacao invalido ou duplicado; use HTTPS e URLs de origem"
+                        .to_owned(),
+                );
             }
         }
         let cluster_secret = match std::env::var("OMEGA_CLUSTER_SECRET_BASE64") {
             Ok(encoded) => {
-                let decoded = BASE64.decode(encoded)
+                let decoded = BASE64
+                    .decode(encoded)
                     .map_err(|_| "OMEGA_CLUSTER_SECRET_BASE64 invalido".to_owned())?;
                 Some(decoded.try_into().map_err(|_| {
                     "OMEGA_CLUSTER_SECRET_BASE64 deve conter exatamente 32 bytes".to_owned()
                 })?)
             }
             Err(_) if replication_peers.is_empty() => None,
-            Err(_) => return Err("OMEGA_CLUSTER_SECRET_BASE64 obrigatorio quando ha peers".to_owned()),
+            Err(_) => {
+                return Err("OMEGA_CLUSTER_SECRET_BASE64 obrigatorio quando ha peers".to_owned());
+            }
         };
         Ok(Self {
             #[cfg(test)]
@@ -1438,7 +1444,9 @@ async fn upload_chunk(
                     return error_response(
                         StatusCode::SERVICE_UNAVAILABLE,
                         "replicacao_indisponivel",
-                        format!("Chunk persistido localmente, mas nao entrou na outbox de replicacao: {error}"),
+                        format!(
+                            "Chunk persistido localmente, mas nao entrou na outbox de replicacao: {error}"
+                        ),
                     );
                 }
             }
@@ -1543,19 +1551,16 @@ async fn download_chunk(
                     "content-range",
                     format!("bytes */{total}").parse().expect("header valido"),
                 );
-                response.headers_mut().insert(
-                    "accept-ranges",
-                    HeaderValue::from_static("bytes"),
-                );
+                response
+                    .headers_mut()
+                    .insert("accept-ranges", HeaderValue::from_static("bytes"));
                 return response;
             }
         },
         None => None,
     };
     let (start, end) = range.unwrap_or((0, total));
-    let (payload, verified_total) = match state
-        .storage
-        .get_by_cas_range(&account, &cas, start, end)
+    let (payload, verified_total) = match state.storage.get_by_cas_range(&account, &cas, start, end)
     {
         Ok(result) => result,
         Err(error) => return storage_error(error),
@@ -2286,22 +2291,6 @@ async fn retry_pending_callbacks(state: AppState) {
     }
 }
 
-fn build_router(state: AppState) -> Router {
-    let protected = Router::new()
-        .route("/api/v1/chunks/probe", post(probe))
-        .route(
-            "/api/v1/chunks/{cas_id}",
-            put(upload_chunk).get(download_chunk),
-        )
-        .route("/api/v1/manifests/commit", post(commit_manifest))
-        .route("/api/v1/commits/{key}/notify", post(notify_commit))
-        .route("/api/v1/leases", post(acquire_lease))
-        .route("/api/v1/leases/{lease_id}/release", post(release_lease))
-        .route("/api/v1/gc/run", post(run_garbage_collection))
-        .route_layer(middleware::from_fn(authenticate))
-        .layer(Extension(state.clone()))
-        .with_state(state.clone());
-
 #[derive(Deserialize)]
 struct ReplicationRequest {
     account_id: String,
@@ -2512,6 +2501,22 @@ async fn replicate_pending(state: AppState) {
         sleep(Duration::from_secs(2)).await;
     }
 }
+
+fn build_router(state: AppState) -> Router {
+    let protected = Router::new()
+        .route("/api/v1/chunks/probe", post(probe))
+        .route(
+            "/api/v1/chunks/{cas_id}",
+            put(upload_chunk).get(download_chunk),
+        )
+        .route("/api/v1/manifests/commit", post(commit_manifest))
+        .route("/api/v1/commits/{key}/notify", post(notify_commit))
+        .route("/api/v1/leases", post(acquire_lease))
+        .route("/api/v1/leases/{lease_id}/release", post(release_lease))
+        .route("/api/v1/gc/run", post(run_garbage_collection))
+        .route_layer(middleware::from_fn(authenticate))
+        .layer(Extension(state.clone()))
+        .with_state(state.clone());
 
     let cors = CorsLayer::new()
         .allow_origin(AllowOrigin::list(state.config.cors_origins.clone()))

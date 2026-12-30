@@ -21,7 +21,10 @@ pub struct ReplicationOutbox {
 impl ReplicationOutbox {
     pub fn open(root: impl AsRef<Path>) -> Result<Self, String> {
         fs::create_dir_all(root.as_ref()).map_err(|error| error.to_string())?;
-        Ok(Self { root: root.as_ref().to_path_buf(), lock: Mutex::new(()) })
+        Ok(Self {
+            root: root.as_ref().to_path_buf(),
+            lock: Mutex::new(()),
+        })
     }
 
     fn path_for(&self, account: &str, cas: &str) -> PathBuf {
@@ -29,14 +32,18 @@ impl ReplicationOutbox {
         hasher.update(account.as_bytes());
         hasher.update(&[0]);
         hasher.update(cas.as_bytes());
-        self.root.join(format!("{}.json", hasher.finalize().to_hex()))
+        self.root
+            .join(format!("{}.json", hasher.finalize().to_hex()))
     }
 
     pub fn enqueue(&self, account: &str, cas: &str, peers: &[String]) -> Result<(), String> {
         if account.is_empty() || cas.len() != 64 || peers.is_empty() {
             return Err("invalid replication job".to_owned());
         }
-        let _guard = self.lock.lock().map_err(|_| "replication outbox lock poisoned")?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "replication outbox lock poisoned")?;
         let path = self.path_for(account, cas);
         let mut job = if path.exists() {
             let bytes = fs::read(&path).map_err(|error| error.to_string())?;
@@ -67,15 +74,26 @@ impl ReplicationOutbox {
         let mut jobs = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
-            if !entry.file_type().map_err(|error| error.to_string())?.is_file()
-                || entry.path().extension().and_then(|value| value.to_str()) != Some("json") {
+            if !entry
+                .file_type()
+                .map_err(|error| error.to_string())?
+                .is_file()
+                || entry.path().extension().and_then(|value| value.to_str()) != Some("json")
+            {
                 continue;
             }
             let bytes = fs::read(entry.path()).map_err(|error| error.to_string())?;
             let job: ReplicationJob = serde_json::from_slice(&bytes).map_err(|error| {
-                format!("corrupt replication job {}: {error}", entry.path().display())
+                format!(
+                    "corrupt replication job {}: {error}",
+                    entry.path().display()
+                )
             })?;
-            if job.peers.iter().any(|peer| !job.delivered_peers.contains(peer)) {
+            if job
+                .peers
+                .iter()
+                .any(|peer| !job.delivered_peers.contains(peer))
+            {
                 jobs.push(job);
             }
         }
@@ -85,18 +103,27 @@ impl ReplicationOutbox {
     pub fn mark_delivered(&self, account: &str, cas: &str, peer: &str) -> Result<(), String> {
         let _guard = self.lock.lock().map_err(|_| "replication outbox lock poisoned")?;
         let path = self.path_for(account, cas);
-        if !path.exists() { return Ok(()); }
+        if !path.exists() {
+            return Ok(());
+        }
         let bytes = fs::read(&path).map_err(|error| error.to_string())?;
-        let mut job: ReplicationJob = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        let mut job: ReplicationJob =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
         if !job.peers.iter().any(|value| value == peer) {
             return Err("peer not registered in replication job".to_owned());
         }
         if !job.delivered_peers.iter().any(|value| value == peer) {
             job.delivered_peers.push(peer.to_owned());
         }
-        if job.peers.iter().all(|value| job.delivered_peers.contains(value)) {
+        if job
+            .peers
+            .iter()
+            .all(|value| job.delivered_peers.contains(value))
+        {
             fs::remove_file(&path).map_err(|error| error.to_string())?;
-            File::open(&self.root).and_then(|directory| directory.sync_all()).map_err(|error| error.to_string())?;
+            File::open(&self.root)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|error| error.to_string())?;
             return Ok(());
         }
         persist_json(&self.root, &path, &job)
@@ -122,12 +149,16 @@ fn persist_json(root: &Path, path: &Path, value: &ReplicationJob) -> Result<(), 
     file.write_all(&bytes).map_err(|error| error.to_string())?;
     file.sync_all().map_err(|error| error.to_string())?;
     fs::rename(&temporary, path).map_err(|error| error.to_string())?;
-    File::open(root).and_then(|directory| directory.sync_all()).map_err(|error| error.to_string())?;
+    File::open(root)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| error.to_string())?;
     Ok(())
 }
 
 fn unix_now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |value| value.as_secs())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |value| value.as_secs())
 }
 
 #[cfg(test)]
@@ -142,13 +173,17 @@ mod tests {
         {
             let queue = ReplicationOutbox::open(directory.path()).unwrap();
             queue.enqueue("account-a", &"a".repeat(64), &peers).unwrap();
-            queue.mark_delivered("account-a", &"a".repeat(64), "https://node-a").unwrap();
+            queue
+                .mark_delivered("account-a", &"a".repeat(64), "https://node-a")
+                .unwrap();
         }
         let reopened = ReplicationOutbox::open(directory.path()).unwrap();
         let pending = reopened.pending().unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].delivered_peers, vec!["https://node-a"]);
-        reopened.mark_delivered("account-a", &"a".repeat(64), "https://node-b").unwrap();
+        reopened
+            .mark_delivered("account-a", &"a".repeat(64), "https://node-b")
+            .unwrap();
         assert!(reopened.pending().unwrap().is_empty());
     }
 
@@ -156,8 +191,16 @@ mod tests {
     fn outbox_mescla_peers_sem_repetir_entregas() {
         let directory = tempdir().unwrap();
         let queue = ReplicationOutbox::open(directory.path()).unwrap();
-        queue.enqueue("account-a", &"b".repeat(64), &["https://node-a".to_owned()]).unwrap();
-        queue.enqueue("account-a", &"b".repeat(64), &["https://node-a".to_owned(), "https://node-b".to_owned()]).unwrap();
+        queue
+            .enqueue("account-a", &"b".repeat(64), &["https://node-a".to_owned()])
+            .unwrap();
+        queue
+            .enqueue(
+                "account-a",
+                &"b".repeat(64),
+                &["https://node-a".to_owned(), "https://node-b".to_owned()],
+            )
+            .unwrap();
         assert_eq!(queue.pending().unwrap()[0].peers.len(), 2);
     }
 }
