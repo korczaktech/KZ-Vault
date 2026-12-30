@@ -73,3 +73,11 @@ Configuracao de cluster:
 - Cada no replica apenas para os peers configurados localmente. O endpoint interno e `POST /internal/v1/replication/chunks`.
 
 A verificacao de carga executada no CI usa oito workers concorrentes, grava e le chunks cifrados e valida a integridade final. O benchmark mede throughput no runner; o resultado nao representa desempenho de producao no Render Free.
+
+### Validacao automatizada da Fase 5
+
+Em 30/12/2026, o [Omega CI 52768527073](https://github.com/korczaktech/KZ-Vault/actions/runs/52768527073) passou integralmente: Rustfmt, Clippy com `-D warnings`, 70 testes do core, 42 testes do servidor, 8 testes WASM, benchmark de carga e verificacao WebAssembly. O benchmark processou 256 chunks cifrados (16 MiB) com oito workers, verificou 256 leituras e mediu 104,89 MiB/s no runner GitHub.
+
+O teste HTTP multi-no inicia duas instancias Omega e valida a replicacao assinada, persistencia remota, lease do receptor e confirmacao da outbox. O teste de recuperacao remove um packfile e dois dos seis shards; a inicializacao reconstroi o segmento com os quatro restantes.
+
+**Limitacao ainda aberta:** Zero-Copy por sendfile/splice. HTTP Range funciona com buffer de 64 KiB e verificacao BLAKE3 integral, mas o handler Axum nao expoe o descritor do socket e o workspace proibe unsafe. Esse item permanece fora dos 100% ate uma refatoracao do transporte HTTP.

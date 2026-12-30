@@ -93,19 +93,24 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 ## Fase 5 — Performance, redundancia e producao (20%)
 
-- [ ] HTTP Range e Zero-Copy quando suportado (5%)
-- [ ] Erasure Coding Reed-Solomon (5%)
-- [ ] Processamento assincrono e redundancia multi-no (5%)
-- [ ] Integracao final, testes de carga e preparacao para producao (5%)
+- [ ] HTTP Range e Zero-Copy com sendfile/splice quando suportado (5%)
+- [x] Erasure Coding Reed-Solomon (5%)
+- [x] Processamento assincrono em background sobre packfiles fechados e redundancia multi-no (5%)
+- [x] Integracao final, testes de carga/integracao e preparacao operacional (5%)
 
-**Estado:** em andamento; os entregaveis ainda nao estao concluidos.
+**Estado:** 15% da fase concluido; 95% funcional acumulado. Resta o item de Zero-Copy.
 
-- HTTP Range esta implementado com leitura em buffer limitado e verificacao BLAKE3 integral. O envio zero-copy com sendfile/splice nao esta implementado no handler Axum atual.
-- O codec Reed-Solomon e a API de codificacao/reconstrucao CAS estao implementados e testados; a persistencia automatica das paridades e a reparacao dos packfiles continuam pendentes.
-- A outbox persistente, o worker assincrono e a replicacao autenticada de payloads cifrados entre peers foram implementados; a validacao automatizada ainda esta em curso.
-- O benchmark concorrente de armazenamento foi adicionado ao CI; seu resultado precisa ser validado junto com os demais jobs.
+**Entregaveis validados**
+- Reed-Solomon 4+2 persiste seis shards e manifesto por packfile fechado. Na inicializacao, o Omega reconstrui packfiles ausentes ou corrompidos com quatro shards validos. O GC remove os sidecars do segmento eliminado.
+- Worker opt-in `OMEGA_ERASURE_ENABLED=true processa packfiles fechados em background. A outbox persistente replica chunks cifrados entre nos por HTTP, com HMAC-SHA256, protecao anti-replay, leases nos nos origem/destino e protecao fail-closed do GC enquanto houver replicacao pendente.
+- Teste de integracao sobe duas instancias HTTP Omega, confirma entrega do chunk, persistencia remota, lease e confirmacao da outbox.
+- Benchmark concorrente no CI: 256 chunks cifrados (16 MiB), oito workers, 256 leituras verificadas; resultado do runner GitHub em 30/12/2026: 104,89 MiB/s. Esse numero nao representa desempenho do Render Free.
 
-Nenhum dos quatro itens de 5% deve ser marcado como concluido ate que todos os criterios de aceite correspondentes estejam implementados e validados.
+**Item pendente — Zero-Copy**
+- HTTP Range esta implementado com leitura parcial, buffer de 64 KiB e verificacao BLAKE3 integral antes da resposta.
+- sendfile/splice nao esta implementado: o handler Axum nao expoe o descritor do socket ao handler e o workspace proibe unsafe. Implementar Zero-Copy exige substituir/refatorar o caminho HTTP de download por um transporte que controle o socket; nao foi contabilizado como concluido.
+
+**Evidencia de CI:** [Omega CI 52768527073](https://github.com/korczaktech/KZ-Vault/actions/runs/52768527073) — Rustfmt, Clippy com `-D warnings`, 70 testes core, 42 testes servidor, 8 testes WASM, benchmark de carga e verificacao WebAssembly aprovados.
 
 ## Regra de conclusao
 
