@@ -106,7 +106,7 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 - Reed-Solomon 4+2 persiste seis shards e manifesto por packfile fechado. Na inicializacao, o Omega reconstrui packfiles ausentes ou corrompidos com quatro shards validos. O GC remove os sidecars do segmento eliminado.
 - Worker opt-in `OMEGA_ERASURE_ENABLED=true` processa packfiles fechados em background. A outbox persistente replica chunks cifrados entre nos por HTTP, com HMAC-SHA256, protecao anti-replay, leases nos nos origem/destino e protecao fail-closed do GC enquanto houver replicacao pendente.
 - Teste de integracao sobe duas instancias HTTP Omega e confirma entrega do chunk, persistencia remota, lease e confirmacao da outbox. Teste HTTP real cobre download integral e Range no caminho sendfile; testes de syscall cobrem sendfile e splice.
-- Benchmark concorrente no CI: 256 chunks cifrados (16 MiB), oito workers, 256 leituras verificadas; resultado do runner GitHub em 30/12/2026: 95,98 MiB/s. Esse numero nao representa desempenho do Render Free.
+- Benchmark concorrente no CI: 256 chunks cifrados (16 MiB), oito workers, 256 leituras verificadas; resultado do runner GitHub em 30/12/2026: 70,89 MiB/s. Esse numero nao representa desempenho do Render Free.
 
 **Evidencia de CI:** [Omega CI 52773756289](https://github.com/korczaktech/KZ-Vault/actions/runs/52773756289) — Rustfmt, Clippy com `-D warnings`, 70 testes core, 45 testes servidor, 8 testes WASM, benchmark de carga e verificacao WebAssembly aprovados.
 
