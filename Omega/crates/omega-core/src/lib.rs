@@ -19,5 +19,6 @@ pub use erasure::{ErasureError, ShardSet};
 pub use storage::{
     ChunkReference, GarbageCollectionBlock, IntegrityReport, Storage, StorageConfig, StorageError,
     VerifiedCasFileRange,
+    VerifiedCasFileRange,
 };
 pub use types::{AccountId, BlockId};
