@@ -10,8 +10,8 @@ O Omega e implementado em Rust. Esta pasta contem o motor, o servidor HTTP, a fr
 - Fase 1: 100% concluida (20% funcional acumulado): Packfiles append-only, rotacao, segmentos, indice redb, persistencia, leitura e integridade.
 - Fase 2: 100% concluida (40% acumulado): derivacao BLAKE3 keyed, ChaCha20-Poly1305, CAS isolado por conta, FastCDC incremental e Bloom Filter v2 persistente.
 - Fase 3: 100% concluida (60% acumulado): API HTTP de chunks, consulta CAS, manifestos, validacao de chunks ausentes com HTTP 409, commit idempotente, outbox duravel, callbacks assincronos com retry/backoff, notificacao do cliente e integracao autenticada com Alpha Core.
-- Fase 4: nao iniciada.
-- Fase 5: nao iniciada.
+- Fase 4: 100% concluida (80% funcional acumulado).
+- Fase 5: 75% da fase concluida (95% funcional acumulado); Zero-Copy sendfile/splice pendente.
 
 ## Estrutura
 
