@@ -1724,7 +1724,7 @@ fn zero_copy_body(socket: Arc<tokio::net::TcpStream>, verified: VerifiedCasFileR
         if let Some((socket, verified)) = state {
             transfer_zero_copy(socket, verified).await?;
         }
-        Ok::<_, std::io::Error>(None::<(Bytes, ())>)
+        Ok::<_, std::io::Error>(None::<(Bytes, Option<(Arc<tokio::net::TcpStream>, VerifiedCasFileRange)>)>)
     });
     Body::from_stream(stream)
 }
