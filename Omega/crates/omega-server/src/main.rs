@@ -277,20 +277,19 @@ enum IntrospectionError {
 
 #[cfg(target_os = "linux")]
 #[derive(Clone)]
-struct ConnectionSocket(Arc<tokio::net::TcpStream>);
+struct ConnectionSocket(Option<Arc<tokio::net::TcpStream>>);
 
 #[cfg(target_os = "linux")]
 impl<'a> Connected<IncomingStream<'a, TcpListener>> for ConnectionSocket {
     fn connect_info(stream: IncomingStream<'a, TcpListener>) -> Self {
-        let socket = rustix::io::dup(stream.io())
-            .expect("nao foi possivel duplicar o descritor do socket TCP");
-        let socket = std::net::TcpStream::from(socket);
-        socket
-            .set_nonblocking(true)
-            .expect("nao foi possivel configurar socket duplicado como nonblocking");
-        let socket = tokio::net::TcpStream::from_std(socket)
-            .expect("nao foi possivel registrar socket duplicado no Tokio");
-        Self(Arc::new(socket))
+        let socket = rustix::io::dup(stream.io()).ok().and_then(|socket| {
+            let socket = std::net::TcpStream::from(socket);
+            if socket.set_nonblocking(true).is_err() {
+                return None;
+            }
+            tokio::net::TcpStream::from_std(socket).ok().map(Arc::new)
+        });
+        Self(socket)
     }
 }
 
@@ -1619,7 +1618,7 @@ async fn download_chunk(
     let (start, end) = range.unwrap_or((0, total));
     #[cfg(target_os = "linux")]
     if request_version == axum::http::Version::HTTP_11 {
-        if let Some(ConnectInfo(connection)) =
+        if let Some(ConnectInfo(ConnectionSocket(Some(connection)))) =
             request.extensions().get::<ConnectInfo<ConnectionSocket>>()
         {
             let verified = match state.storage.open_by_cas_range(&account, &cas, start, end) {
@@ -3569,7 +3568,8 @@ mod tests {
 
         let path = format!("/api/v1/chunks/{cas}");
         let signed = signed_request("GET", &path, Vec::new(), "application/octet-stream");
-        let response = reqwest::Client::new()
+        let client = reqwest::Client::new();
+        let response = client
             .get(format!("http://{address}{path}"))
             .headers(signed.headers().clone())
             .send()
@@ -3579,6 +3579,26 @@ mod tests {
         assert_eq!(
             response.bytes().await.unwrap().as_ref(),
             encrypted.as_slice()
+        );
+
+        let range_signed =
+            signed_request("GET", &path, Vec::new(), "application/octet-stream");
+        let mut range_headers = range_signed.headers().clone();
+        range_headers.insert("range", HeaderValue::from_static("bytes=3-11"));
+        let range_response = client
+            .get(format!("http://{address}{path}"))
+            .headers(range_headers)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(range_response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            range_response.headers().get("content-range").unwrap(),
+            &format!("bytes 3-11/{}", encrypted.len())
+        );
+        assert_eq!(
+            range_response.bytes().await.unwrap().as_ref(),
+            &encrypted[3..12]
         );
         server.abort();
     }
