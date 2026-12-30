@@ -1651,6 +1651,9 @@ async fn download_chunk(
             response
                 .headers_mut()
                 .insert("transfer-encoding", HeaderValue::from_static("chunked"));
+            response
+                .headers_mut()
+                .insert("connection", HeaderValue::from_static("close"));
             return response;
         }
     }
