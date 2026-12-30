@@ -1632,7 +1632,7 @@ async fn download_chunk(
                     "Tamanho do chunk mudou durante a leitura",
                 );
             }
-            let body = zero_copy_body(connection.0.clone(), verified);
+            let body = zero_copy_body(connection.clone(), verified);
             let status = if range.is_some() {
                 StatusCode::PARTIAL_CONTENT
             } else {
