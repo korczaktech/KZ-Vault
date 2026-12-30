@@ -501,6 +501,7 @@ impl Storage {
             .lock()
             .map_err(|_| StorageError::Corrupt("gerenciador de segmentos bloqueado".to_owned()))?
             .closed_segment_paths()?;
+        drop(_write_guard);
         let mut processed = 0;
         for (segment_id, path) in closed {
             let bytes = fs::read(&path)?;

@@ -4338,4 +4338,73 @@ mod tests {
         let replay = app.oneshot(request()).await.unwrap();
         assert_eq!(replay.status(), StatusCode::CONFLICT);
     }
+
+    #[tokio::test]
+    async fn replicacao_assincrona_entrega_chunk_a_outro_no_http() {
+        let source_directory = tempfile::tempdir().unwrap();
+        let receiver_directory = tempfile::tempdir().unwrap();
+        let secret = [0x6d_u8; 32];
+        let mut source_state = test_state(source_directory.path());
+        source_state.config.cluster_secret = Some(secret);
+        let mut receiver_state = test_state(receiver_directory.path());
+        receiver_state.config.cluster_secret = Some(secret);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = format!("http://{address}");
+        source_state.config.replication_peers = vec![peer.clone()];
+        let receiver_app = build_router(receiver_state.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, receiver_app).await.unwrap();
+        });
+
+        let account_text = "replication-e2e-account";
+        let account = AccountId::new(account_text).unwrap();
+        let master_key = AccountMasterKey::new([0x42_u8; 32]);
+        let encrypted = encrypt_chunk(
+            &account,
+            &master_key,
+            b"replicacao assincrona entre duas instancias Omega",
+        )
+        .unwrap();
+        let cas = encrypted_content_id(&encrypted).unwrap();
+        let cas_text = hex::encode(cas);
+        source_state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
+        source_state
+            .replication
+            .enqueue(account_text, &cas_text, &[peer])
+            .unwrap();
+
+        let worker = tokio::spawn(replicate_pending(source_state.clone()));
+        let mut received = false;
+        let mut delivered = false;
+        for _ in 0..100 {
+            received = receiver_state.storage.get_by_cas(&account, &cas).is_ok();
+            delivered = source_state.replication.pending().unwrap().is_empty();
+            if received && delivered {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        worker.abort();
+        server.abort();
+
+        assert!(received, "peer remoto nao recebeu o chunk");
+        assert!(delivered, "outbox nao confirmou a entrega remota");
+        assert_eq!(
+            receiver_state.storage.get_by_cas(&account, &cas).unwrap(),
+            encrypted
+        );
+        assert!(receiver_state
+            .leases
+            .active_pairs()
+            .unwrap()
+            .contains(&(account_text.to_owned(), cas_text)));
+        assert!(source_state.replication.pending().unwrap().is_empty());
+    }
+
+
 }
