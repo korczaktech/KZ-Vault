@@ -83,14 +83,15 @@ fn carregar_chaves_publicas() -> Result<HashMap<String, HashMap<String, String>>
     )];
     let mut aplicativos = HashMap::new();
     for (aplicativo, identificador, codificada) in registros {
-        let bytes = BASE64
-            .decode(codificada)
-            .map_err(|_| format!("Chave publica compilada invalida: {aplicativo}/{identificador}"))?;
-        let bytes: [u8; 32] = bytes
-            .try_into()
-            .map_err(|_| format!("Tamanho de chave publica compilada invalido: {aplicativo}/{identificador}"))?;
-        VerifyingKey::from_bytes(&bytes)
-            .map_err(|_| format!("Chave Ed25519 compilada invalida: {aplicativo}/{identificador}"))?;
+        let bytes = BASE64.decode(codificada).map_err(|_| {
+            format!("Chave publica compilada invalida: {aplicativo}/{identificador}")
+        })?;
+        let bytes: [u8; 32] = bytes.try_into().map_err(|_| {
+            format!("Tamanho de chave publica compilada invalido: {aplicativo}/{identificador}")
+        })?;
+        VerifyingKey::from_bytes(&bytes).map_err(|_| {
+            format!("Chave Ed25519 compilada invalida: {aplicativo}/{identificador}")
+        })?;
         aplicativos
             .entry(aplicativo.to_owned())
             .or_insert_with(HashMap::new)
@@ -150,9 +151,9 @@ impl AppConfig {
         let chave_publica_esperada = BASE64
             .decode("sAc/+p5Vz2g+EwVyubRjP1baMXnJZtgdHjOJ5JGQRxk=")
             .map_err(|_| "Chave publica de provisionamento do Omega invalida".to_owned())?;
-        let chave_publica_esperada: [u8; 32] = chave_publica_esperada
-            .try_into()
-            .map_err(|_| "Tamanho da chave publica de provisionamento do Omega invalido".to_owned())?;
+        let chave_publica_esperada: [u8; 32] = chave_publica_esperada.try_into().map_err(|_| {
+            "Tamanho da chave publica de provisionamento do Omega invalido".to_owned()
+        })?;
         let chave_publica_derivada = SigningKey::from_bytes(&callback_signing_key).verifying_key();
         if chave_publica_derivada.to_bytes() != chave_publica_esperada {
             return Err(
