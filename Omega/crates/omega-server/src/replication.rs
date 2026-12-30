@@ -133,9 +133,7 @@ impl ReplicationOutbox {
     }
 
     /// CAS references with unfinished peer delivery are GC roots.
-    pub fn active_pairs(
-        &self,
-    ) -> Result<std::collections::HashSet<(String, String)>, String> {
+    pub fn active_pairs(&self) -> Result<std::collections::HashSet<(String, String)>, String> {
         let _guard = self
             .lock
             .lock()
@@ -156,10 +154,8 @@ impl ReplicationOutbox {
                     let job: ReplicationJob = match serde_json::from_slice(&bytes) {
                         Ok(job) => job,
                         Err(error) => {
-                            let quarantine = path.with_extension(format!(
-                                "{}.corrupt",
-                                uuid::Uuid::new_v4()
-                            ));
+                            let quarantine =
+                                path.with_extension(format!("{}.corrupt", uuid::Uuid::new_v4()));
                             fs::rename(&path, &quarantine)
                                 .map_err(|rename_error| rename_error.to_string())?;
                             File::open(&self.root)
