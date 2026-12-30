@@ -2673,7 +2673,10 @@ async fn process_closed_packfiles(state: AppState) {
         let storage = Arc::clone(&state.storage);
         match tokio::task::spawn_blocking(move || storage.process_closed_segments_erasure()).await {
             Ok(Ok(processed)) if processed > 0 => {
-                tracing::info!(segments = processed, "paridade Reed-Solomon persistida para packfiles fechados");
+                tracing::info!(
+                    segments = processed,
+                    "paridade Reed-Solomon persistida para packfiles fechados"
+                );
             }
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
