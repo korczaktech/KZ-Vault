@@ -1626,9 +1626,7 @@ fn persist_erasure_archive(
     Ok(true)
 }
 
-fn read_erasure_archive(
-    directory: &Path,
-) -> Result<ErasureArchiveData, StorageError> {
+fn read_erasure_archive(directory: &Path) -> Result<ErasureArchiveData, StorageError> {
     let manifest = fs::read(directory.join("manifest.bin"))?;
     let (segment_id, shards) = decode_erasure_manifest(&manifest)?;
     let mut supplied = Vec::with_capacity(shards.shard_hashes.len());
