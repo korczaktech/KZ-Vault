@@ -1,0 +1,43 @@
+name: Omega Format
+
+on:
+  push:
+    paths:
+      - "Omega/**/*.rs"
+      - "Omega/**/Cargo.toml"
+      - ".github/workflows/omega-format.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: omega-format-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main source
+        uses: actions/checkout@v4
+
+      - name: Install Rust formatter
+        uses: dtolnay/rust-toolchain@1.88.0
+        with:
+          components: rustfmt
+
+      - name: Format workspace
+        working-directory: Omega
+        run: cargo fmt --all
+
+      - name: Commit formatting directly to branch
+        run: |
+          git config user.name "Korczak Technologies"
+          git config user.email "korczaktechnology@gmail.com"
+          git add Omega
+          if git diff --cached --quiet; then
+            echo "No formatting changes."
+            exit 0
+          fi
+          git commit -m "Formata codigo Rust do Omega"
+          git push origin HEAD:main
