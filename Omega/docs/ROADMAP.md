@@ -93,24 +93,22 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 
 ## Fase 5 — Performance, redundancia e producao (20%)
 
-- [ ] HTTP Range e Zero-Copy com sendfile/splice quando suportado (5%)
+- [x] HTTP Range e Zero-Copy com sendfile/splice quando suportado (5%)
 - [x] Erasure Coding Reed-Solomon (5%)
 - [x] Processamento assincrono em background sobre packfiles fechados e redundancia multi-no (5%)
 - [x] Integracao final, testes de carga/integracao e preparacao operacional (5%)
 
-**Estado:** 15% da fase concluido; 95% funcional acumulado. Resta o item de Zero-Copy.
+**Estado:** concluida (20% da fase; 100% funcional acumulado).
 
 **Entregaveis validados**
+- HTTP Range retorna 206/416 conforme o intervalo e preserva ETag, Content-Range e Accept-Ranges. Antes do envio, o Omega valida o BLAKE3 do payload cifrado completo usando buffer fixo de 64 KiB.
+- Em Linux/HTTP/1.1, o download transfere o intervalo diretamente do descritor do packfile ao socket TCP por `sendfile(2)`. Quando a syscall nao e suportada, usa `splice(2)` via pipe. O corpo usa framing chunked explicito para que o Hyper finalize a resposta sem copiar os bytes do arquivo para um buffer de usuario. HTTP/2, outros sistemas operacionais ou falha ao duplicar o descritor usam fallback bufferizado. As syscalls sao acessadas por wrappers seguros `rustix`, sem `unsafe`.
 - Reed-Solomon 4+2 persiste seis shards e manifesto por packfile fechado. Na inicializacao, o Omega reconstrui packfiles ausentes ou corrompidos com quatro shards validos. O GC remove os sidecars do segmento eliminado.
-- Worker opt-in `OMEGA_ERASURE_ENABLED=true processa packfiles fechados em background. A outbox persistente replica chunks cifrados entre nos por HTTP, com HMAC-SHA256, protecao anti-replay, leases nos nos origem/destino e protecao fail-closed do GC enquanto houver replicacao pendente.
-- Teste de integracao sobe duas instancias HTTP Omega, confirma entrega do chunk, persistencia remota, lease e confirmacao da outbox.
-- Benchmark concorrente no CI: 256 chunks cifrados (16 MiB), oito workers, 256 leituras verificadas; resultado do runner GitHub em 30/12/2026: 104,89 MiB/s. Esse numero nao representa desempenho do Render Free.
+- Worker opt-in `OMEGA_ERASURE_ENABLED=true` processa packfiles fechados em background. A outbox persistente replica chunks cifrados entre nos por HTTP, com HMAC-SHA256, protecao anti-replay, leases nos nos origem/destino e protecao fail-closed do GC enquanto houver replicacao pendente.
+- Teste de integracao sobe duas instancias HTTP Omega e confirma entrega do chunk, persistencia remota, lease e confirmacao da outbox. Teste HTTP real cobre download integral e Range no caminho sendfile; testes de syscall cobrem sendfile e splice.
+- Benchmark concorrente no CI: 256 chunks cifrados (16 MiB), oito workers, 256 leituras verificadas; resultado do runner GitHub em 30/12/2026: 92,97 MiB/s. Esse numero nao representa desempenho do Render Free.
 
-**Item pendente — Zero-Copy**
-- HTTP Range esta implementado com leitura parcial, buffer de 64 KiB e verificacao BLAKE3 integral antes da resposta.
-- sendfile/splice nao esta implementado: o handler Axum nao expoe o descritor do socket ao handler e o workspace proibe unsafe. Implementar Zero-Copy exige substituir/refatorar o caminho HTTP de download por um transporte que controle o socket; nao foi contabilizado como concluido.
-
-**Evidencia de CI:** [Omega CI 52768527073](https://github.com/korczaktech/KZ-Vault/actions/runs/52768527073) — Rustfmt, Clippy com `-D warnings`, 70 testes core, 42 testes servidor, 8 testes WASM, benchmark de carga e verificacao WebAssembly aprovados.
+**Evidencia de CI:** [Omega CI 52772586512](https://github.com/korczaktech/KZ-Vault/actions/runs/52772586512) — Rustfmt, Clippy com `-D warnings`, 70 testes core, 45 testes servidor, 8 testes WASM, benchmark de carga e verificacao WebAssembly aprovados.
 
 ## Regra de conclusao
 
