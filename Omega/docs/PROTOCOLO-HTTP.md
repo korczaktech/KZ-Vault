@@ -140,7 +140,7 @@ Variaveis obrigatorias:
 
 - `OMEGA_PUBLIC_KEYS_JSON`: objeto JSON no formato `{"vault":{"identificador-chave":"chave-publica-ed25519-base64"}}`.
 - `ALPHA_CORE_COMMIT_URL`: `https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/commits`.
-- `ALPHA_CORE_TOKEN`: JWT de servico emitido pelo Alpha Core para a aplicacao `vault`, com `gateway:acessar`, `omega:commit:all` e `omega:auth:validate`.
+- `ALPHA_CORE_TOKEN`: JWT de servico emitido pelo Alpha Core para a aplicacao `vault`, com `gateway:acessar`, `omega:commit:all`, `omega:auth:validate`, `omega:gc:verify` e `omega:references:manage`.
 - `ALPHA_CORE_INTROSPECTION_URL` (padrao `https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect`).
 - `ALPHA_CORE_GC_VERIFY_URL` (padrao `https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/gc/verify-orphans`).
 - `ALPHA_CORE_KEY_ID`: identificador da chave publica correspondente a semente privada do servico.
@@ -151,7 +151,7 @@ Variaveis opcionais:
 - `OMEGA_BIND` (padrao `0.0.0.0:10000`)
 - `OMEGA_DATA_DIR` (padrao `./omega-data`; deve apontar para armazenamento persistente)
 - `ALPHA_CORE_APPLICATION` (padrao `vault`)
-- `ALPHA_CORE_VERSION` (padrao `1.0.0`)
+- `ALPHA_CORE_VERSION` (padrao `0.1.0`)
 
 Nunca coloque a chave mestra da conta no servidor. Ela permanece no cliente WASM.
 
@@ -161,7 +161,7 @@ Nunca coloque a chave mestra da conta no servidor. Ela permanece no cliente WASM
 1. Gere uma chave Ed25519 exclusiva para o servico Omega. Guarde a semente privada em `ALPHA_CORE_SIGNING_SEED_BASE64`.
 2. Cadastre a chave publica Base64 e a versao Vault em `configuracao_sistema` no banco MongoDB do Alpha Core, no documento `_id: "principal"`, nos campos `chaves_aplicativos.vault` e `versoes_aplicativos.vault`.
 3. Reinicie o Alpha Core para carregar a configuracao central.
-4. Com a sessao de fundador, chame `POST /api/v1/privado/armazenamento/servico/token` com `{"identificador_chave":"omega-server-01","versao_aplicativo":"1.0.0"}`. A rota exige `identidade:gerenciar` e confirma o fundador no MongoDB.
+4. Com a sessao de fundador, chame `POST /api/v1/privado/armazenamento/servico/token` com `{"identificador_chave":"82e86ddf-a576-4f48-b16a-449a72da1265","versao_aplicativo":"0.1.0"}`. A rota exige `identidade:gerenciar` e confirma o fundador no MongoDB.
 5. Copie o campo `token` da resposta para `ALPHA_CORE_TOKEN` no ambiente do Omega. O JWT expira em 30 dias e pode ser reemitido pela mesma rota.
 
 O token de servico e privilegiado: `omega:commit:all` permite registrar metadados de qualquer conta. Nao reutilize essa chave para clientes. A semente privada permanece exclusivamente no ambiente do Omega; somente a chave publica fica no MongoDB do Alpha Core.
