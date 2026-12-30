@@ -165,3 +165,15 @@ Nunca coloque a chave mestra da conta no servidor. Ela permanece no cliente WASM
 5. Copie o campo `token` da resposta para `ALPHA_CORE_TOKEN` no ambiente do Omega. O JWT expira em 30 dias e pode ser reemitido pela mesma rota.
 
 O token de servico e privilegiado: `omega:commit:all` permite registrar metadados de qualquer conta. Nao reutilize essa chave para clientes. A semente privada permanece exclusivamente no ambiente do Omega; somente a chave publica fica no MongoDB do Alpha Core.
+
+## Leitura parcial de chunks
+
+`GET /api/v1/chunks/{cas_id}` aceita um unico cabecalho HTTP `Range: bytes=start-end`, `bytes=start-` ou `bytes=-suffix`. Intervalos validos retornam `206 Partial Content`, `Content-Range`, `Accept-Ranges: bytes`, `Content-Length` e ETag baseado no CAS. Sem Range, a rota retorna `200 OK`. Intervalos invalidos ou multiplos retornam `416 Range Not Satisfiable` e `Content-Range: bytes */total`.
+
+Antes de expor qualquer intervalo, o Omega verifica o checksum BLAKE3 do payload cifrado completo usando buffer fixo de 64 KiB. A leitura parcial limita memoria, mas realiza uma varredura de integridade e uma segunda leitura do intervalo; nao e sendfile/splice.
+
+## Replicacao interna entre nos
+
+`POST /internal/v1/replication/chunks` recebe JSON com `account_id`, `cas_id` e `encrypted_payload_base64`. A rota nao usa JWT de usuario: exige HMAC-SHA256 do segredo compartilhado do cluster, timestamp com tolerancia de cinco minutos e nonce de uso unico em memoria. O receptor valida que o BLAKE3/CAS do payload cifrado corresponde ao identificador informado antes de persistir. O payload nunca e descriptografado no servidor.
+
+A outbox local persiste cada CAS e a lista de peers pendentes, confirma entregas por peer e aplica retry exponencial limitado. Recebimentos de replicacao nao sao reenfileirados, evitando ciclos de replicacao.

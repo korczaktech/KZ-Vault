@@ -57,3 +57,18 @@ Ultima validacao da Fase 3:
 - Alpha Core CI: 63 testes aprovados, 6 ignorados, Rustfmt, Clippy e build release aprovados; dois testes de integracao MongoDB executados separadamente, incluindo a rota HTTP real do callback Omega. [GitHub Actions](https://github.com/korczaktech/Alpha-Core/actions/runs/51038298962)
 
 Detalhes do protocolo, endpoints, cabecalhos e provisionamento estao em `docs/PROTOCOLO-HTTP.md` e `docs/CONTRATOS-ALPHA-CORE.md`.
+
+## Fase 5 — implementacao em validacao
+
+O servidor agora oferece leitura HTTP Range para chunks CAS. O armazenamento valida o checksum BLAKE3 do payload completo com buffer de 64 KiB antes de devolver o intervalo solicitado. Isso preserva a integridade com memoria limitada, mas ainda nao e sendfile/splice: a arquitetura Axum atual nao expoe o descritor do socket ao handler e o workspace proibe unsafe.
+
+O `omega-core` expoe `ShardSet`, com codificacao Reed-Solomon, hash BLAKE3 por shard, descarte de shards corrompidos e reconstrucao com qualquer conjunto suficiente. O codec ainda nao esta integrado a persistencia automatica de paridade dos packfiles; por isso, nao deve ser tratado como redundancia de armazenamento concluida.
+
+A replicacao multi-no usa uma outbox duravel em `OMEGA_DATA_DIR/replication`, envio assincrono de payloads cifrados, autenticacao HMAC-SHA256 com timestamp/nonce e retry com backoff. Os nos receptores validam o CAS contra o payload cifrado antes de persistir. A replicacao e opt-in.
+
+Configuracao de cluster:
+- `OMEGA_CLUSTER_SECRET_BASE64`: segredo compartilhado de exatamente 32 bytes, codificado em Base64. Configure-o em todos os nos participantes, inclusive receptores.
+- `OMEGA_REPLICATION_PEERS`: lista separada por virgulas de URLs de origem dos nos remotos, sem endpoint ou barra final; somente HTTPS e loopback HTTP sao aceitos.
+- Cada no replica apenas para os peers configurados localmente. O endpoint interno e `POST /internal/v1/replication/chunks`.
+
+A verificacao de carga executada no CI usa oito workers concorrentes, grava e le chunks cifrados e valida a integridade final. O benchmark mede throughput no runner; o resultado nao representa desempenho de producao no Render Free.

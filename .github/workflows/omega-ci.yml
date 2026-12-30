@@ -54,6 +54,9 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
+      - name: Run storage load benchmark
+        run: cargo bench -p omega-core --bench storage_load
+
   wasm:
     name: WebAssembly check
     runs-on: ubuntu-latest

@@ -70,7 +70,10 @@ impl ReplicationOutbox {
     }
 
     pub fn pending(&self) -> Result<Vec<ReplicationJob>, String> {
-        let _guard = self.lock.lock().map_err(|_| "replication outbox lock poisoned")?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "replication outbox lock poisoned")?;
         let mut jobs = Vec::new();
         for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
             let entry = entry.map_err(|error| error.to_string())?;
@@ -101,7 +104,10 @@ impl ReplicationOutbox {
     }
 
     pub fn mark_delivered(&self, account: &str, cas: &str, peer: &str) -> Result<(), String> {
-        let _guard = self.lock.lock().map_err(|_| "replication outbox lock poisoned")?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "replication outbox lock poisoned")?;
         let path = self.path_for(account, cas);
         if !path.exists() {
             return Ok(());
@@ -130,11 +136,17 @@ impl ReplicationOutbox {
     }
 
     pub fn defer(&self, account: &str, cas: &str) -> Result<(), String> {
-        let _guard = self.lock.lock().map_err(|_| "replication outbox lock poisoned")?;
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "replication outbox lock poisoned")?;
         let path = self.path_for(account, cas);
-        if !path.exists() { return Ok(()); }
+        if !path.exists() {
+            return Ok(());
+        }
         let bytes = fs::read(&path).map_err(|error| error.to_string())?;
-        let mut job: ReplicationJob = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+        let mut job: ReplicationJob =
+            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
         job.attempts = job.attempts.saturating_add(1);
         let delay = 2_u64.saturating_pow(job.attempts.min(6)).min(60);
         job.next_attempt_unix = unix_now().saturating_add(delay);

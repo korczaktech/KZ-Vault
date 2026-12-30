@@ -20,3 +20,7 @@ tempfile = "3.19"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "storage_load"
+harness = false

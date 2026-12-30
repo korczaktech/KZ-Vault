@@ -2298,30 +2298,61 @@ struct ReplicationRequest {
     encrypted_payload_base64: String,
 }
 
-fn cluster_signature(secret: &[u8; 32], timestamp: &str, nonce: &str, body: &[u8]) -> Result<String, String> {
+fn cluster_signature(
+    secret: &[u8; 32],
+    timestamp: &str,
+    nonce: &str,
+    body: &[u8],
+) -> Result<String, String> {
     let body_hash = hex::encode(Sha256::digest(body));
-    let canonical = format!("OMEGA-CLUSTER-V1\\nPOST\\n/internal/v1/replication/chunks\\n{timestamp}\\n{nonce}\\n{body_hash}");
+    let canonical = format!(
+        "OMEGA-CLUSTER-V1\\nPOST\\n/internal/v1/replication/chunks\\n{timestamp}\\n{nonce}\\n{body_hash}"
+    );
     let mut mac = Hmac::<Sha256>::new_from_slice(secret).map_err(|error| error.to_string())?;
     mac.update(canonical.as_bytes());
     Ok(BASE64.encode(mac.finalize().into_bytes()))
 }
 
-fn verify_cluster_request(state: &AppState, headers: &HeaderMap, body: &[u8]) -> Result<(), Response> {
-    let secret = state.config.cluster_secret.as_ref().ok_or_else(|| error_response(
-        StatusCode::SERVICE_UNAVAILABLE, "cluster_nao_configurado", "Replicacao de cluster nao configurada neste no"
-    ))?;
-    let timestamp = header_value(headers, "x-omega-cluster-timestamp").ok_or_else(|| error_response(
-        StatusCode::UNAUTHORIZED, "assinatura_cluster_ausente", "Timestamp ausente"
-    ))?;
-    let nonce = header_value(headers, "x-omega-cluster-nonce").ok_or_else(|| error_response(
-        StatusCode::UNAUTHORIZED, "assinatura_cluster_ausente", "Nonce ausente"
-    ))?;
-    let signature = header_value(headers, "x-omega-cluster-signature").ok_or_else(|| error_response(
-        StatusCode::UNAUTHORIZED, "assinatura_cluster_ausente", "Assinatura ausente"
-    ))?;
-    let timestamp_value = timestamp.parse::<u64>().map_err(|_| error_response(
-        StatusCode::UNAUTHORIZED, "timestamp_cluster_invalido", "Timestamp invalido"
-    ))?;
+fn verify_cluster_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(), Response> {
+    let secret = state.config.cluster_secret.as_ref().ok_or_else(|| {
+        error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "cluster_nao_configurado",
+            "Replicacao de cluster nao configurada neste no",
+        )
+    })?;
+    let timestamp = header_value(headers, "x-omega-cluster-timestamp").ok_or_else(|| {
+        error_response(
+            StatusCode::UNAUTHORIZED,
+            "assinatura_cluster_ausente",
+            "Timestamp ausente",
+        )
+    })?;
+    let nonce = header_value(headers, "x-omega-cluster-nonce").ok_or_else(|| {
+        error_response(
+            StatusCode::UNAUTHORIZED,
+            "assinatura_cluster_ausente",
+            "Nonce ausente",
+        )
+    })?;
+    let signature = header_value(headers, "x-omega-cluster-signature").ok_or_else(|| {
+        error_response(
+            StatusCode::UNAUTHORIZED,
+            "assinatura_cluster_ausente",
+            "Assinatura ausente",
+        )
+    })?;
+    let timestamp_value = timestamp.parse::<u64>().map_err(|_| {
+        error_response(
+            StatusCode::UNAUTHORIZED,
+            "timestamp_cluster_invalido",
+            "Timestamp invalido",
+        )
+    })?;
     if unix_now().abs_diff(timestamp_value) > 300
         || !(16..=128).contains(&nonce.len())
         || !nonce.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
@@ -2330,31 +2361,58 @@ fn verify_cluster_request(state: &AppState, headers: &HeaderMap, body: &[u8]) ->
             StatusCode::UNAUTHORIZED, "requisicao_cluster_expirada", "Timestamp ou nonce fora dos limites"
         ));
     }
-    let expected = cluster_signature(secret, &timestamp, &nonce, body).map_err(|error| error_response(
-        StatusCode::INTERNAL_SERVER_ERROR, "assinatura_cluster_falhou", error
-    ))?;
-    let expected_bytes = BASE64.decode(expected).map_err(|_| error_response(
-        StatusCode::INTERNAL_SERVER_ERROR, "assinatura_cluster_falhou", "Assinatura interna invalida"
-    ))?;
-    let received_bytes = BASE64.decode(signature).map_err(|_| error_response(
-        StatusCode::UNAUTHORIZED, "assinatura_cluster_invalida", "Assinatura Base64 invalida"
-    ))?;
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret).map_err(|error| error_response(
-        StatusCode::INTERNAL_SERVER_ERROR, "assinatura_cluster_falhou", error.to_string()
-    ))?;
+    let expected = cluster_signature(secret, &timestamp, &nonce, body).map_err(|error| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "assinatura_cluster_falhou",
+            error,
+        )
+    })?;
+    let expected_bytes = BASE64.decode(expected).map_err(|_| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "assinatura_cluster_falhou",
+            "Assinatura interna invalida",
+        )
+    })?;
+    let received_bytes = BASE64.decode(signature).map_err(|_| {
+        error_response(
+            StatusCode::UNAUTHORIZED,
+            "assinatura_cluster_invalida",
+            "Assinatura Base64 invalida",
+        )
+    })?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).map_err(|error| {
+        error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "assinatura_cluster_falhou",
+            error.to_string(),
+        )
+    })?;
     let body_hash = hex::encode(Sha256::digest(body));
-    let canonical = format!("OMEGA-CLUSTER-V1\\nPOST\\n/internal/v1/replication/chunks\\n{timestamp}\\n{nonce}\\n{body_hash}");
+    let canonical = format!(
+        "OMEGA-CLUSTER-V1\\nPOST\\n/internal/v1/replication/chunks\\n{timestamp}\\n{nonce}\\n{body_hash}"
+    );
     mac.update(canonical.as_bytes());
     if mac.verify_slice(&received_bytes).is_err() || received_bytes != expected_bytes {
         return Err(error_response(
-            StatusCode::UNAUTHORIZED, "assinatura_cluster_invalida", "Assinatura do peer recusada"
+            StatusCode::UNAUTHORIZED,
+            "assinatura_cluster_invalida",
+            "Assinatura do peer recusada",
         ));
     }
-    let mut nonces = state.cluster_nonces.lock().map_err(|_| error_response(
-        StatusCode::SERVICE_UNAVAILABLE, "nonce_cluster_indisponivel", "Controle de replay do cluster indisponivel"
-    ))?;
+    let mut nonces = state.cluster_nonces.lock().map_err(|_| {
+        error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "nonce_cluster_indisponivel",
+            "Controle de replay do cluster indisponivel",
+        )
+    })?;
     nonces.retain(|_, expires_at| *expires_at > unix_now());
-    if nonces.insert(nonce, timestamp_value.saturating_add(600)).is_some() {
+    if nonces
+        .insert(nonce, timestamp_value.saturating_add(600))
+        .is_some()
+    {
         return Err(error_response(
             StatusCode::CONFLICT, "requisicao_cluster_repetida", "Nonce de replicacao ja utilizado"
         ));
@@ -2362,13 +2420,23 @@ fn verify_cluster_request(state: &AppState, headers: &HeaderMap, body: &[u8]) ->
     Ok(())
 }
 
-async fn receive_replication(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+async fn receive_replication(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if let Err(response) = verify_cluster_request(&state, &headers, &body) {
         return response;
     }
     let request: ReplicationRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
-        Err(error) => return error_response(StatusCode::BAD_REQUEST, "replicacao_invalida", error.to_string()),
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "replicacao_invalida",
+                error.to_string(),
+            );
+        }
     };
     let account = match AccountId::new(request.account_id) {
         Ok(account) => account,
@@ -2376,17 +2444,35 @@ async fn receive_replication(State(state): State<AppState>, headers: HeaderMap, 
     };
     let cas_bytes = match hex::decode(&request.cas_id) {
         Ok(bytes) if bytes.len() == 32 => bytes,
-        _ => return error_response(StatusCode::BAD_REQUEST, "cas_invalido", "CAS deve conter 64 caracteres hexadecimais"),
+        _ => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "cas_invalido",
+                "CAS deve conter 64 caracteres hexadecimais",
+            );
+        }
     };
     let mut expected_cas = [0_u8; 32];
     expected_cas.copy_from_slice(&cas_bytes);
     let encrypted_payload = match BASE64.decode(request.encrypted_payload_base64) {
         Ok(payload) => payload,
-        Err(_) => return error_response(StatusCode::BAD_REQUEST, "payload_invalido", "Payload cifrado Base64 invalido"),
+        Err(_) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "payload_invalido",
+                "Payload cifrado Base64 invalido",
+            );
+        }
     };
     match encrypted_content_id(&encrypted_payload) {
         Ok(actual) if actual == expected_cas => {}
-        _ => return error_response(StatusCode::BAD_REQUEST, "cas_divergente", "Payload cifrado nao corresponde ao CAS informado"),
+        _ => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "cas_divergente",
+                "Payload cifrado nao corresponde ao CAS informado",
+            );
+        }
     }
     match state.storage.put_encrypted_payload(&account, &encrypted_payload) {
         Ok(block_id) => (
@@ -2463,8 +2549,13 @@ async fn replicate_pending(state: AppState) {
                                 continue;
                             }
                         };
-                        let url = format!("{}/internal/v1/replication/chunks", peer.trim_end_matches('/'));
-                        let response = state.http.post(url)
+                        let url = format!(
+                            "{}/internal/v1/replication/chunks",
+                            peer.trim_end_matches('/')
+                        );
+                        let response = state
+                            .http
+                            .post(url)
                             .header("content-type", "application/json")
                             .header("x-omega-cluster-timestamp", timestamp)
                             .header("x-omega-cluster-nonce", nonce)
@@ -2474,7 +2565,11 @@ async fn replicate_pending(state: AppState) {
                             .await;
                         match response {
                             Ok(response) if response.status().is_success() => {
-                                if let Err(error) = state.replication.mark_delivered(&job.account_id, &job.cas_id, peer) {
+                                if let Err(error) = state.replication.mark_delivered(
+                                    &job.account_id,
+                                    &job.cas_id,
+                                    peer,
+                                ) {
                                     tracing::error!(error = %error, "falha ao confirmar entrega de replicacao");
                                     failed = true;
                                 }
