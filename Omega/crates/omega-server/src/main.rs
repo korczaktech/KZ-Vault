@@ -1487,20 +1487,16 @@ async fn download_chunk(
                     "content-range",
                     format!("bytes */{total}").parse().expect("header valido"),
                 );
-                response.headers_mut().insert(
-                    "accept-ranges",
-                    HeaderValue::from_static("bytes"),
-                );
+                response
+                    .headers_mut()
+                    .insert("accept-ranges", HeaderValue::from_static("bytes"));
                 return response;
             }
         },
         None => None,
     };
     let (start, end) = range.unwrap_or((0, total));
-    let (payload, verified_total) = match state
-        .storage
-        .get_by_cas_range(&account, &cas, start, end)
-    {
+    let (payload, verified_total) = match state.storage.get_by_cas_range(&account, &cas, start, end) {
         Ok(result) => result,
         Err(error) => return storage_error(error),
     };

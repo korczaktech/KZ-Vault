@@ -83,10 +83,7 @@ impl ShardSet {
     }
 
     /// Reconstructs a payload from any sufficient subset of shards. Corrupt shards are discarded.
-    pub fn reconstruct(
-        &self,
-        supplied: Vec<Option<Vec<u8>>>,
-    ) -> Result<Vec<u8>, ErasureError> {
+    pub fn reconstruct(&self, supplied: Vec<Option<Vec<u8>>>) -> Result<Vec<u8>, ErasureError> {
         validate_config(self.data_shards, self.parity_shards)?;
         let total = self.data_shards + self.parity_shards;
         if self.version != 1
@@ -96,9 +93,7 @@ impl ShardSet {
             || self.shard_hashes.len() != total
             || supplied.len() != total
         {
-            return Err(ErasureError::InvalidShardSet(
-                "invalid shard set metadata",
-            ));
+            return Err(ErasureError::InvalidShardSet("invalid shard set metadata"));
         }
         let mut shards = supplied;
         for (index, shard) in shards.iter_mut().enumerate() {
@@ -122,9 +117,9 @@ impl ShardSet {
             .map_err(|error| ErasureError::Codec(error.to_string()))?;
         let mut payload = Vec::with_capacity(self.data_shards * self.shard_size);
         for shard in shards.iter().take(self.data_shards) {
-            payload.extend_from_slice(shard.as_ref().ok_or(
-                ErasureError::InvalidShardSet("missing data shard after reconstruction"),
-            )?);
+            payload.extend_from_slice(shard.as_ref().ok_or(ErasureError::InvalidShardSet(
+                "missing data shard after reconstruction",
+            ))?);
         }
         let original_len = usize::try_from(self.original_len).map_err(|_| {
             ErasureError::InvalidShardSet("original payload length overflows usize")
@@ -142,10 +137,7 @@ impl ShardSet {
     }
 
     /// Returns a copy with the selected shard omitted, useful for transport and repair.
-    pub fn without_shard(
-        &self,
-        index: usize,
-    ) -> Result<Vec<Option<Vec<u8>>>, ErasureError> {
+    pub fn without_shard(&self, index: usize) -> Result<Vec<Option<Vec<u8>>>, ErasureError> {
         if index >= self.shards.len() {
             return Err(ErasureError::InvalidShardSet("shard index out of range"));
         }

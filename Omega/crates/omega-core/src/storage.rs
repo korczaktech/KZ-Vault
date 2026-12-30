@@ -2546,7 +2546,11 @@ mod tests {
         assert_eq!(range, &encrypted[3..9]);
         assert_eq!(verified_total, total);
         assert!(storage.get_by_cas_range(&account, &cas, 9, 3).is_err());
-        assert!(storage.get_by_cas_range(&account, &cas, 0, total + 1).is_err());
+        assert!(
+            storage
+                .get_by_cas_range(&account, &cas, 0, total + 1)
+                .is_err()
+        );
     }
 
 
