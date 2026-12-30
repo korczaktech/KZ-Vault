@@ -284,10 +284,12 @@ mod tests {
         queue
             .enqueue("account-a", &"c".repeat(64), &["https://node-a".to_owned()])
             .unwrap();
-        assert!(queue
-            .active_pairs()
-            .unwrap()
-            .contains(&("account-a".to_owned(), "c".repeat(64))));
+        assert!(
+            queue
+                .active_pairs()
+                .unwrap()
+                .contains(&("account-a".to_owned(), "c".repeat(64)))
+        );
     }
 
     #[test]
@@ -301,11 +303,12 @@ mod tests {
             std::fs::read_dir(directory.path())
                 .unwrap()
                 .filter_map(Result::ok)
-                .filter(|entry| entry.path().extension().and_then(|value| value.to_str()) == Some("corrupt"))
+                .filter(
+                    |entry| entry.path().extension().and_then(|value| value.to_str())
+                        == Some("corrupt")
+                )
                 .count(),
             1
         );
     }
-
-
 }
