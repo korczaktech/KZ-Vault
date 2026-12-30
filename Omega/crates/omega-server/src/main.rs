@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 #[cfg(target_os = "linux")]
-use tokio::io::unix::AsyncFd;
+use tokio::io::Interest;
 #[cfg(test)]
 use tokio::sync::Barrier;
 use tokio::sync::Mutex as AsyncMutex;
@@ -279,13 +279,19 @@ enum IntrospectionError {
 
 #[cfg(target_os = "linux")]
 #[derive(Clone)]
-struct ConnectionSocket(Arc<OwnedFd>);
+struct ConnectionSocket(Arc<tokio::net::TcpStream>);
 
 #[cfg(target_os = "linux")]
 impl<'a> Connected<IncomingStream<'a, TcpListener>> for ConnectionSocket {
     fn connect_info(stream: IncomingStream<'a, TcpListener>) -> Self {
         let socket = rustix::io::dup(stream.io())
             .expect("nao foi possivel duplicar o descritor do socket TCP");
+        let socket = std::net::TcpStream::from(socket);
+        socket
+            .set_nonblocking(true)
+            .expect("nao foi possivel configurar socket duplicado como nonblocking");
+        let socket = tokio::net::TcpStream::from_std(socket)
+            .expect("nao foi possivel registrar socket duplicado no Tokio");
         Self(Arc::new(socket))
     }
 }
@@ -1721,17 +1727,16 @@ fn zero_copy_body(socket: Arc<OwnedFd>, verified: VerifiedCasFileRange) -> Body 
 
 #[cfg(target_os = "linux")]
 async fn transfer_zero_copy(
-    socket: Arc<OwnedFd>,
+    socket: Arc<tokio::net::TcpStream>,
     verified: VerifiedCasFileRange,
 ) -> std::io::Result<()> {
-    let socket = AsyncFd::new(socket)?;
     let mut offset = verified.offset;
     let mut remaining = verified.length;
     while remaining > 0 {
-        let mut readiness = socket.writable().await?;
-        let attempt = readiness.try_io(|inner| {
+        socket.writable().await?;
+        let attempt = socket.try_io(Interest::WRITABLE, || {
             sendfile(
-                inner.as_ref(),
+                socket.as_ref(),
                 &verified.file,
                 Some(&mut offset),
                 usize::try_from(remaining).unwrap_or(usize::MAX),
@@ -1739,9 +1744,10 @@ async fn transfer_zero_copy(
             .map_err(std::io::Error::from)
         });
         match attempt {
-            Ok(Ok(0)) => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
-            Ok(Ok(sent)) => remaining -= sent as u64,
-            Ok(Err(error))
+            Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+            Ok(sent) => remaining -= sent as u64,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(error)
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
@@ -1749,8 +1755,7 @@ async fn transfer_zero_copy(
             {
                 return transfer_with_splice(&socket, &verified.file, offset, remaining).await;
             }
-            Ok(Err(error)) => return Err(error),
-            Err(_) => continue,
+            Err(error) => return Err(error),
         }
     }
     Ok(())
@@ -1758,7 +1763,7 @@ async fn transfer_zero_copy(
 
 #[cfg(target_os = "linux")]
 async fn transfer_with_splice(
-    socket: &AsyncFd<Arc<OwnedFd>>,
+    socket: &tokio::net::TcpStream,
     file: &std::fs::File,
     mut offset: u64,
     mut remaining: u64,
@@ -1780,12 +1785,12 @@ async fn transfer_with_splice(
         }
         let mut pending = moved;
         while pending > 0 {
-            let mut readiness = socket.writable().await?;
-            let attempt = readiness.try_io(|inner| {
+            socket.writable().await?;
+            let attempt = socket.try_io(Interest::WRITABLE, || {
                 splice(
                     &pipe_read,
                     None,
-                    inner.as_ref(),
+                    socket,
                     None,
                     pending,
                     SpliceFlags::NONBLOCK,
@@ -1793,10 +1798,10 @@ async fn transfer_with_splice(
                 .map_err(std::io::Error::from)
             });
             match attempt {
-                Ok(Ok(0)) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
-                Ok(Ok(sent)) => pending -= sent,
-                Ok(Err(error)) => return Err(error),
-                Err(_) => continue,
+                Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
+                Ok(sent) => pending -= sent,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(error) => return Err(error),
             }
         }
         remaining -= moved as u64;
@@ -4604,7 +4609,9 @@ mod tests {
             tokio::net::TcpStream::connect(address)
         );
         let mut client = client.unwrap();
-        let socket = Arc::new(rustix::io::dup(&server).unwrap());
+        let socket = std::net::TcpStream::from(rustix::io::dup(&server).unwrap());
+        socket.set_nonblocking(true).unwrap();
+        let socket = Arc::new(tokio::net::TcpStream::from_std(socket).unwrap());
         let verified = VerifiedCasFileRange {
             file: File::open(path).unwrap(),
             offset: 7,
@@ -4637,7 +4644,9 @@ mod tests {
             tokio::net::TcpStream::connect(address)
         );
         let mut client = client.unwrap();
-        let socket = AsyncFd::new(Arc::new(rustix::io::dup(&server).unwrap())).unwrap();
+        let socket = std::net::TcpStream::from(rustix::io::dup(&server).unwrap());
+        socket.set_nonblocking(true).unwrap();
+        let socket = tokio::net::TcpStream::from_std(socket).unwrap();
         let file = File::open(path).unwrap();
 
         let receiver = tokio::spawn(async move {
