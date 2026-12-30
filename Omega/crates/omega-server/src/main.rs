@@ -4398,13 +4398,13 @@ mod tests {
             receiver_state.storage.get_by_cas(&account, &cas).unwrap(),
             encrypted
         );
-        assert!(receiver_state
-            .leases
-            .active_pairs()
-            .unwrap()
-            .contains(&(account_text.to_owned(), cas_text)));
+        assert!(
+            receiver_state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&(account_text.to_owned(), cas_text))
+        );
         assert!(source_state.replication.pending().unwrap().is_empty());
     }
-
-
 }
