@@ -1418,10 +1418,38 @@ async fn upload_chunk(
     }
 }
 
+fn parse_http_range(value: &str, total: u64) -> Result<(u64, u64), ()> {
+    if total == 0 || !value.starts_with("bytes=") || value.contains(',') {
+        return Err(());
+    }
+    let spec = &value[6..];
+    let (left, right) = spec.split_once('-').ok_or(())?;
+    let (start, end_inclusive) = if left.is_empty() {
+        let suffix = right.parse::<u64>().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        (total.saturating_sub(suffix), total - 1)
+    } else {
+        let start = left.parse::<u64>().map_err(|_| ())?;
+        let end = if right.is_empty() {
+            total - 1
+        } else {
+            right.parse::<u64>().map_err(|_| ())?.min(total - 1)
+        };
+        (start, end)
+    };
+    if start >= total || start > end_inclusive {
+        return Err(());
+    }
+    Ok((start, end_inclusive + 1))
+}
+
 async fn download_chunk(
     State(state): State<AppState>,
     Extension(identity): Extension<AuthenticatedAccount>,
     RoutePath(cas_text): RoutePath<String>,
+    headers: HeaderMap,
 ) -> Response {
     let bytes = match hex::decode(&cas_text) {
         Ok(bytes) if bytes.len() == 32 => bytes,
@@ -1439,29 +1467,82 @@ async fn download_chunk(
         Ok(account) => account,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error),
     };
-    match state.storage.get_by_cas(&account, &cas) {
-        Ok(payload) => {
-            let mut response = (StatusCode::OK, payload).into_response();
-            response.headers_mut().insert(
-                "content-type",
-                "application/octet-stream".parse().expect("header valido"),
-            );
-            response.headers_mut().insert(
-                "etag",
-                format!("\"{}\" ", cas_text.to_ascii_lowercase())
-                    .trim()
-                    .parse()
-                    .expect("ETag valido"),
-            );
-            response
-        }
-        Err(StorageError::NotFound) => error_response(
-            StatusCode::NOT_FOUND,
-            "chunk_nao_encontrado",
-            "Chunk nao encontrado",
-        ),
-        Err(error) => storage_error(error),
+    let total = match state.storage.get_by_cas_len(&account, &cas) {
+        Ok(total) => total,
+        Err(error) => return storage_error(error),
+    };
+    let requested = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|value| value.to_str().ok());
+    let range = match requested {
+        Some(value) => match parse_http_range(value, total) {
+            Ok(range) => Some(range),
+            Err(()) => {
+                let mut response = error_response(
+                    StatusCode::RANGE_NOT_SATISFIABLE,
+                    "range_invalido",
+                    "Range nao satisfaz o tamanho do chunk",
+                );
+                response.headers_mut().insert(
+                    "content-range",
+                    format!("bytes */{total}").parse().expect("header valido"),
+                );
+                response.headers_mut().insert(
+                    "accept-ranges",
+                    HeaderValue::from_static("bytes"),
+                );
+                return response;
+            }
+        },
+        None => None,
+    };
+    let (start, end) = range.unwrap_or((0, total));
+    let (payload, verified_total) = match state
+        .storage
+        .get_by_cas_range(&account, &cas, start, end)
+    {
+        Ok(result) => result,
+        Err(error) => return storage_error(error),
+    };
+    if verified_total != total {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "indice_inconsistente",
+            "Tamanho do chunk mudou durante a leitura",
+        );
     }
+    let status = if range.is_some() {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    let payload_length = payload.len();
+    let mut response = (status, Body::from(payload)).into_response();
+    let response_headers = response.headers_mut();
+    response_headers.insert(
+        "content-type",
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    response_headers.insert("accept-ranges", HeaderValue::from_static("bytes"));
+    response_headers.insert(
+        "content-length",
+        payload_length.to_string().parse().expect("length valido"),
+    );
+    response_headers.insert(
+        "etag",
+        format!("\"{}\"", cas_text.to_ascii_lowercase())
+            .parse()
+            .expect("ETag valido"),
+    );
+    if range.is_some() {
+        response_headers.insert(
+            "content-range",
+            format!("bytes {}-{}/{total}", start, end - 1)
+                .parse()
+                .expect("header valido"),
+        );
+    }
+    response
 }
 
 #[derive(Deserialize)]
@@ -2200,16 +2281,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .await?;
     Ok(())
-    #[test]
-    fn parser_range_http_cobre_intervalo_aberto_sufixo_e_rejeicoes() {
-        assert_eq!(parse_http_range("bytes=2-5", 10).unwrap(), (2, 6));
-        assert_eq!(parse_http_range("bytes=7-", 10).unwrap(), (7, 10));
-        assert_eq!(parse_http_range("bytes=-3", 10).unwrap(), (7, 10));
-        assert!(parse_http_range("bytes=10-", 10).is_err());
-        assert!(parse_http_range("bytes=0-1,4-5", 10).is_err());
-        assert!(parse_http_range("items=0-1", 10).is_err());
-    }
-
 }
 
 #[cfg(test)]
@@ -2708,3 +2779,1039 @@ mod tests {
             "/api/v1/manifests/commit",
             serde_json::to_vec(&manifest).unwrap(),
         );
+        let second_response = build_router(state).oneshot(second).await.unwrap();
+        assert_eq!(second_response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn falso_positivo_ou_chunk_ausente_retorna_409_missing_chunks() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let manifest = serde_json::json!({"manifest":{
+            "file_id":"arquivo-2","file_name":"teste.bin","content_type":"application/octet-stream","size":4,
+            "chunks":[{"cas_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","offset":0,"length":4}]
+        }});
+        let request = request(
+            "POST",
+            "/api/v1/manifests/commit",
+            serde_json::to_vec(&manifest).unwrap(),
+        );
+        let response = build_router(state).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert!(
+            String::from_utf8(body.to_vec())
+                .unwrap()
+                .contains("missing_chunks")
+        );
+    }
+
+    #[tokio::test]
+    async fn rejeita_reutilizacao_da_chave_com_manifesto_diferente() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let manifest = FileManifest {
+            file_id: "arquivo-a".to_owned(),
+            file_name: "a.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        state
+            .commits
+            .persist("conta-teste", "chave-idempotencia-0003", manifest.clone())
+            .unwrap();
+        let mut altered = manifest;
+        altered.file_id = "arquivo-b".to_owned();
+        assert!(matches!(
+            state
+                .commits
+                .persist("conta-teste", "chave-idempotencia-0003", altered),
+            Err(StoreError::Conflict)
+        ));
+    }
+
+    #[tokio::test]
+    async fn recupera_payload_cifrado_por_cas() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let key = AccountMasterKey::from_slice(&[7_u8; 32]).unwrap();
+        let encrypted = encrypt_chunk(
+            &AccountId::new("conta-teste").unwrap(),
+            &key,
+            b"leitura cifrada",
+        )
+        .unwrap();
+        let cas = hex::encode(encrypted_content_id(&encrypted).unwrap());
+        state
+            .storage
+            .put_encrypted_payload(&AccountId::new("conta-teste").unwrap(), &encrypted)
+            .unwrap();
+
+        let response = build_router(state)
+            .oneshot(signed_request(
+                "GET",
+                &format!("/api/v1/chunks/{cas}"),
+                Vec::new(),
+                "application/octet-stream",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let payload = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(payload.as_ref(), encrypted.as_slice());
+    }
+
+    #[tokio::test]
+    async fn cliente_pode_antecipar_callback_de_commit_pendente() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let manifest = FileManifest {
+            file_id: "arquivo-notificacao".to_owned(),
+            file_name: "vazio.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        state
+            .commits
+            .persist("conta-teste", "chave-notificacao-omega-01", manifest)
+            .unwrap();
+        let response = build_router(state)
+            .oneshot(request(
+                "POST",
+                "/api/v1/commits/chave-notificacao-omega-01/notify",
+                b"{}".to_vec(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+    }
+
+    #[tokio::test]
+    async fn upload_durante_verificacao_gc_aguarda_e_commit_preserva_chunk() {
+        use tokio::sync::Barrier;
+
+        let directory = tempfile::tempdir().unwrap();
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::new([7_u8; 32]);
+        let encrypted = encrypt_chunk(&account, &master_key, b"corrida upload gc commit").unwrap();
+        let cas_id = encrypted_content_id(&encrypted).unwrap();
+        let cas_hex = hex::encode(cas_id);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let verificacao_iniciada = Arc::new(Barrier::new(2));
+        let liberar_verificacao = Arc::new(Barrier::new(2));
+        let iniciou = Arc::clone(&verificacao_iniciada);
+        let liberar = Arc::clone(&liberar_verificacao);
+        let router = Router::new().route(
+            "/gc",
+            post(move || {
+                let iniciou = Arc::clone(&iniciou);
+                let liberar = Arc::clone(&liberar);
+                async move {
+                    iniciou.wait().await;
+                    liberar.wait().await;
+                    Json(serde_json::json!({
+                        "account_id": "conta-teste",
+                        "referenced_cas_ids": []
+                    }))
+                }
+            }),
+        );
+        let servidor = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let state = test_state_with_callback_and_gc(
+            directory.path(),
+            String::new(),
+            format!("http://{address}/gc"),
+        );
+        state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
+        state.storage.seal_active_segment().unwrap();
+        let pack_path = directory
+            .path()
+            .join("storage/packs/pack-0000000000000001.pack");
+        let pack = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pack_path)
+            .unwrap();
+        pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+
+        let identidade = AuthenticatedAccount {
+            account: "conta-teste".to_owned(),
+            application: "vault".to_owned(),
+            key_id: "vault-test-key".to_owned(),
+            permissions: vec!["omega:gc:run".to_owned()],
+        };
+        let gc_state = state.clone();
+        let gc_identidade = identidade.clone();
+        let gc = tokio::spawn(async move {
+            run_garbage_collection(
+                State(gc_state),
+                Extension(gc_identidade),
+                Json(GarbageCollectionRequest {
+                    minimum_age_seconds: Some(3600),
+                }),
+            )
+            .await
+        });
+
+        verificacao_iniciada.wait().await;
+        let upload_state = state.clone();
+        let upload_bytes = encrypted.clone();
+        let upload_cas = cas_hex.clone();
+        let upload = tokio::spawn(async move {
+            build_router(upload_state)
+                .oneshot(signed_request(
+                    "PUT",
+                    &format!("/api/v1/chunks/{upload_cas}"),
+                    upload_bytes,
+                    "application/octet-stream",
+                ))
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(!upload.is_finished());
+
+        liberar_verificacao.wait().await;
+        let gc_response = gc.await.unwrap();
+        assert_eq!(gc_response.status(), StatusCode::OK);
+        let gc_body = to_bytes(gc_response.into_body(), 64 * 1024).await.unwrap();
+        let gc_json: serde_json::Value = serde_json::from_slice(&gc_body).unwrap();
+        assert_eq!(gc_json["segments_removed"], 1);
+
+        let upload_response = upload.await.unwrap();
+        assert_eq!(upload_response.status(), StatusCode::CREATED);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
+        assert!(
+            state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), cas_hex.clone()))
+        );
+
+        let manifesto = serde_json::json!({"manifest":{
+            "file_id":"arquivo-corrida",
+            "file_name":"corrida.bin",
+            "content_type":"application/octet-stream",
+            "size":24,
+            "chunks":[{"cas_id":cas_hex,"offset":0,"length":24}]
+        }});
+        let corpo = serde_json::to_vec(&manifesto).unwrap();
+        let mut primeira = request("POST", "/api/v1/manifests/commit", corpo.clone());
+        primeira.headers_mut().insert(
+            "idempotency-key",
+            HeaderValue::from_static("idempotency-test-key-0001"),
+        );
+        let primeira = build_router(state.clone()).oneshot(primeira).await.unwrap();
+        assert_eq!(primeira.status(), StatusCode::CREATED);
+        let mut repetida = request("POST", "/api/v1/manifests/commit", corpo);
+        repetida.headers_mut().insert(
+            "idempotency-key",
+            HeaderValue::from_static("idempotency-test-key-0001"),
+        );
+        let repetida = build_router(state.clone()).oneshot(repetida).await.unwrap();
+        assert_eq!(repetida.status(), StatusCode::OK);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
+
+        servidor.abort();
+    }
+
+    #[tokio::test]
+    async fn deduplicacao_upload_cria_lease_antes_do_gc_e_commit_preserva_segmento() {
+        use tokio::sync::Barrier;
+
+        let directory = tempfile::tempdir().unwrap();
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::new([7_u8; 32]);
+        let encrypted = encrypt_chunk(&account, &master_key, b"corrida upload gc commit").unwrap();
+        let cas_id = encrypted_content_id(&encrypted).unwrap();
+        let cas_hex = hex::encode(cas_id);
+        let mut state = test_state_with_callback_and_gc(
+            directory.path(),
+            String::new(),
+            "http://127.0.0.1:9/gc".to_owned(),
+        );
+        state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
+        state.storage.seal_active_segment().unwrap();
+        let pack_path = directory
+            .path()
+            .join("storage/packs/pack-0000000000000001.pack");
+        let pack = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pack_path)
+            .unwrap();
+        pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+
+        let upload_entered = Arc::new(Barrier::new(2));
+        let upload_release = Arc::new(Barrier::new(2));
+        state.upload_barrier = Some((Arc::clone(&upload_entered), Arc::clone(&upload_release)));
+        let upload_state = state.clone();
+        let upload_cas = cas_hex.clone();
+        let upload_bytes = encrypted.clone();
+        let upload = tokio::spawn(async move {
+            build_router(upload_state)
+                .oneshot(signed_request(
+                    "PUT",
+                    &format!("/api/v1/chunks/{upload_cas}"),
+                    upload_bytes,
+                    "application/octet-stream",
+                ))
+                .await
+                .unwrap()
+        });
+        upload_entered.wait().await;
+
+        let identidade = AuthenticatedAccount {
+            account: "conta-teste".to_owned(),
+            application: "vault".to_owned(),
+            key_id: "vault-test-key".to_owned(),
+            permissions: vec!["omega:gc:run".to_owned()],
+        };
+        let gc_state = state.clone();
+        let gc = tokio::spawn(async move {
+            run_garbage_collection(
+                State(gc_state),
+                Extension(identidade),
+                Json(GarbageCollectionRequest {
+                    minimum_age_seconds: Some(3600),
+                }),
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        assert!(!gc.is_finished());
+
+        upload_release.wait().await;
+        let upload_response = upload.await.unwrap();
+        assert_eq!(upload_response.status(), StatusCode::CREATED);
+        assert!(
+            state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), cas_hex.clone()))
+        );
+
+        let gc_response = gc.await.unwrap();
+        assert_eq!(gc_response.status(), StatusCode::OK);
+        let gc_body = to_bytes(gc_response.into_body(), 64 * 1024).await.unwrap();
+        let gc_json: serde_json::Value = serde_json::from_slice(&gc_body).unwrap();
+        assert_eq!(gc_json["segments_removed"], 0);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
+        assert!(pack_path.exists());
+
+        let manifesto = serde_json::json!({"manifest":{
+            "file_id":"arquivo-corrida",
+            "file_name":"corrida.bin",
+            "content_type":"application/octet-stream",
+            "size":24,
+            "chunks":[{"cas_id":cas_hex,"offset":0,"length":24}]
+        }});
+        let corpo = serde_json::to_vec(&manifesto).unwrap();
+        let primeira = build_router(state.clone())
+            .oneshot(request("POST", "/api/v1/manifests/commit", corpo.clone()))
+            .await
+            .unwrap();
+        assert_eq!(primeira.status(), StatusCode::CREATED);
+        let repetida = build_router(state.clone())
+            .oneshot(request("POST", "/api/v1/manifests/commit", corpo))
+            .await
+            .unwrap();
+        assert_eq!(repetida.status(), StatusCode::OK);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
+    }
+
+    #[tokio::test]
+    async fn gc_consulta_alpha_em_lotes_e_so_remove_cas_confirmados_orfaos() {
+        let directory = tempfile::tempdir().unwrap();
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::new([7_u8; 32]);
+        let encrypted = encrypt_chunk(&account, &master_key, b"chunk para gc").unwrap();
+        let cas_id = encrypted_content_id(&encrypted).unwrap();
+        let cas_hex = hex::encode(cas_id);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let referenciados = Arc::new(Mutex::new(vec![cas_hex.clone()]));
+        let resposta = Arc::clone(&referenciados);
+        let router = Router::new().route(
+            "/gc",
+            post(move || {
+                let cas = resposta.lock().unwrap().clone();
+                async move {
+                    Json(serde_json::json!({
+                        "account_id":"conta-teste",
+                        "referenced_cas_ids":cas
+                    }))
+                }
+            }),
+        );
+        let servidor = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let state = test_state_with_callback_and_gc(
+            directory.path(),
+            String::new(),
+            format!("http://{address}/gc"),
+        );
+        state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
+        state.storage.seal_active_segment().unwrap();
+        let pack_path = directory
+            .path()
+            .join("storage/packs/pack-0000000000000001.pack");
+        let pack = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pack_path)
+            .unwrap();
+        pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+
+        let identidade = AuthenticatedAccount {
+            account: "conta-teste".to_owned(),
+            application: "vault".to_owned(),
+            key_id: "vault-test-key".to_owned(),
+            permissions: vec!["omega:gc:run".to_owned()],
+        };
+        let primeira = run_garbage_collection(
+            State(state.clone()),
+            Extension(identidade.clone()),
+            Json(GarbageCollectionRequest {
+                minimum_age_seconds: Some(3600),
+            }),
+        )
+        .await;
+        assert_eq!(primeira.status(), StatusCode::OK);
+        let primeira_body = to_bytes(primeira.into_body(), 64 * 1024).await.unwrap();
+        let primeira_json: serde_json::Value = serde_json::from_slice(&primeira_body).unwrap();
+        assert_eq!(primeira_json["segments_removed"], 0);
+        assert_eq!(state.storage.segment_count().unwrap(), 1);
+
+        referenciados.lock().unwrap().clear();
+        let guarda_gc = state.gc_lock.lock().await;
+        let lease_future = acquire_lease(
+            State(state.clone()),
+            Extension(identidade.clone()),
+            Json(LeaseRequest {
+                cas_ids: vec![cas_hex.clone()],
+                ttl_seconds: Some(300),
+            }),
+        );
+        tokio::pin!(lease_future);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(5), &mut lease_future)
+                .await
+                .is_err()
+        );
+
+        let gc_future = run_garbage_collection(
+            State(state.clone()),
+            Extension(identidade.clone()),
+            Json(GarbageCollectionRequest {
+                minimum_age_seconds: Some(3600),
+            }),
+        );
+        tokio::pin!(gc_future);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(5), &mut gc_future)
+                .await
+                .is_err()
+        );
+        drop(guarda_gc);
+
+        let lease_response = lease_future.await;
+        assert_eq!(lease_response.status(), StatusCode::CREATED);
+        let lease_body = to_bytes(lease_response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let lease_json: serde_json::Value = serde_json::from_slice(&lease_body).unwrap();
+        let lease_id = lease_json["lease_id"].as_str().unwrap().to_owned();
+
+        let segunda = gc_future.await;
+        assert_eq!(segunda.status(), StatusCode::OK);
+        let segunda_body = to_bytes(segunda.into_body(), 64 * 1024).await.unwrap();
+        let segunda_json: serde_json::Value = serde_json::from_slice(&segunda_body).unwrap();
+        assert_eq!(segunda_json["segments_removed"], 0);
+        assert_eq!(state.storage.segment_count().unwrap(), 1);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
+
+        assert!(state.leases.release("conta-teste", &lease_id).unwrap());
+        let terceira = run_garbage_collection(
+            State(state.clone()),
+            Extension(identidade),
+            Json(GarbageCollectionRequest {
+                minimum_age_seconds: Some(3600),
+            }),
+        )
+        .await;
+        assert_eq!(terceira.status(), StatusCode::OK);
+        let terceira_body = to_bytes(terceira.into_body(), 64 * 1024).await.unwrap();
+        let terceira_json: serde_json::Value = serde_json::from_slice(&terceira_body).unwrap();
+        assert_eq!(terceira_json["segments_removed"], 1);
+        assert_eq!(terceira_json["blocks_removed"], 1);
+        assert_eq!(state.storage.segment_count().unwrap(), 0);
+        assert!(!state.storage.contains_cas(&account, &cas_id).unwrap());
+
+        servidor.abort();
+    }
+
+    #[tokio::test]
+    async fn gc_nao_remove_dados_quando_alpha_core_fica_indisponivel() {
+        let directory = tempfile::tempdir().unwrap();
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::new([8_u8; 32]);
+        let encrypted = encrypt_chunk(
+            &account,
+            &master_key,
+            b"preservar durante indisponibilidade",
+        )
+        .unwrap();
+        let cas_id = encrypted_content_id(&encrypted).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new().route("/gc", post(|| async { StatusCode::SERVICE_UNAVAILABLE }));
+        let servidor = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let state = test_state_with_callback_and_gc(
+            directory.path(),
+            String::new(),
+            format!("http://{address}/gc"),
+        );
+        state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
+        state.storage.seal_active_segment().unwrap();
+        let pack_path = directory
+            .path()
+            .join("storage/packs/pack-0000000000000001.pack");
+        let pack = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&pack_path)
+            .unwrap();
+        pack.set_times(std::fs::FileTimes::new().set_modified(std::time::UNIX_EPOCH))
+            .unwrap();
+
+        let identidade = AuthenticatedAccount {
+            account: "conta-teste".to_owned(),
+            application: "vault".to_owned(),
+            key_id: "vault-test-key".to_owned(),
+            permissions: vec!["omega:gc:run".to_owned()],
+        };
+        let resposta = run_garbage_collection(
+            State(state.clone()),
+            Extension(identidade),
+            Json(GarbageCollectionRequest {
+                minimum_age_seconds: Some(3600),
+            }),
+        )
+        .await;
+
+        assert_eq!(resposta.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(state.storage.segment_count().unwrap(), 1);
+        assert!(state.storage.contains_cas(&account, &cas_id).unwrap());
+        assert!(pack_path.exists());
+        servidor.abort();
+    }
+
+    #[test]
+    fn outbox_pendente_protege_chunks_ate_confirmacao_do_alpha_core() {
+        let directory = tempfile::tempdir().unwrap();
+        let commits = CommitStore::open(directory.path()).unwrap();
+        let manifest: FileManifest = serde_json::from_value(serde_json::json!({
+            "file_id":"arquivo-pendente",
+            "file_name":"pendente.bin",
+            "content_type":"application/octet-stream",
+            "size":7,
+            "chunks":[{
+                "cas_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "offset":0,
+                "length":7
+            }]
+        }))
+        .unwrap();
+        let (commit, created) = commits
+            .persist("conta-pendente", "commit-pendente-0001", manifest)
+            .unwrap();
+        assert!(created);
+        let esperado = ("conta-pendente".to_owned(), "a".repeat(64));
+        assert!(commits.pending_references().unwrap().contains(&esperado));
+        commits
+            .mark_blocked(&commit, "callback pendente".to_owned())
+            .unwrap();
+        assert!(commits.pending_references().unwrap().contains(&esperado));
+        commits.mark_delivered(&commit).unwrap();
+        assert!(!commits.pending_references().unwrap().contains(&esperado));
+    }
+
+    #[tokio::test]
+    async fn lease_http_e_persistente_e_pode_ser_liberado() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = test_state(directory.path());
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::new([7_u8; 32]);
+        let encrypted = encrypt_chunk(&account, &master_key, b"chunk protegido").unwrap();
+        let cas = hex::encode(encrypted_content_id(&encrypted).unwrap());
+        state
+            .storage
+            .put_encrypted_payload(&account, &encrypted)
+            .unwrap();
+        let response = build_router(state.clone())
+            .oneshot(signed_request(
+                "POST",
+                "/api/v1/leases",
+                serde_json::to_vec(&serde_json::json!({
+                    "cas_ids":[cas.clone()],
+                    "ttl_seconds":300
+                }))
+                .unwrap(),
+                "application/json",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let lease: LeaseResponse = serde_json::from_slice(&body).unwrap();
+        assert_eq!(lease.cas_count, 1);
+        assert!(
+            state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), cas.clone()))
+        );
+
+        let release = build_router(state.clone())
+            .oneshot(signed_request(
+                "POST",
+                &format!("/api/v1/leases/{}/release", lease.lease_id),
+                b"{}".to_vec(),
+                "application/json",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(release.status(), StatusCode::OK);
+        assert!(
+            !state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), cas))
+        );
+
+        let ausente = build_router(state.clone())
+            .oneshot(signed_request(
+                "POST",
+                "/api/v1/leases",
+                serde_json::to_vec(&serde_json::json!({
+                    "cas_ids":["f".repeat(64)],
+                    "ttl_seconds":300
+                }))
+                .unwrap(),
+                "application/json",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(ausente.status(), StatusCode::CREATED);
+        assert!(
+            state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), "f".repeat(64)))
+        );
+    }
+
+    #[test]
+    fn lease_sobrevive_reinicio_e_isola_conta() {
+        let directory = tempfile::tempdir().unwrap();
+        let lease_id;
+        {
+            let store = LeaseStore::open(directory.path()).unwrap();
+            let lease = store.acquire("conta-a", vec!["b".repeat(64)], 300).unwrap();
+            lease_id = lease.lease_id;
+            assert!(store.release("conta-b", &lease_id).is_err());
+        }
+        let reopened = LeaseStore::open(directory.path()).unwrap();
+        assert!(
+            reopened
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-a".to_owned(), "b".repeat(64)))
+        );
+        assert!(reopened.release("conta-a", &lease_id).unwrap());
+    }
+
+    #[test]
+    fn lease_expirado_e_limpo_sem_reiniciar_o_servidor() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LeaseStore::open(directory.path()).unwrap();
+        let mut lease = store.acquire("conta-a", vec!["d".repeat(64)], 300).unwrap();
+        let path = store.path_for(&lease.lease_id);
+        lease.expires_at_unix = 0;
+        write_json_atomic(&path, &lease).unwrap();
+        assert!(store.active_pairs().unwrap().is_empty());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn lease_corrompido_e_quarentenado_e_bloqueia_verificacao_de_gc() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LeaseStore::open(directory.path()).unwrap();
+        let corrupt = directory.path().join("lease-truncada.json");
+        fs::write(&corrupt, b"{").unwrap();
+
+        assert!(store.active_pairs().is_err());
+        assert!(!corrupt.exists());
+        assert!(directory.path().join("lease-truncada.corrupt").exists());
+    }
+
+    #[test]
+    fn reconciliacao_quarentena_lease_corrompida_e_continua_limpeza() {
+        let directory = tempfile::tempdir().unwrap();
+        let corrupt = directory.path().join("lease-corrompida.json");
+        fs::write(&corrupt, b"{").unwrap();
+        let store = LeaseStore::open(directory.path()).unwrap();
+
+        assert!(!corrupt.exists());
+        assert!(directory.path().join("lease-corrompida.corrupt").exists());
+        assert_eq!(store.remove_expired().unwrap(), 0);
+    }
+
+    #[test]
+    fn lease_corrompido_e_quarentenado_e_bloqueia_gc_na_janela_conservadora() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LeaseStore::open(directory.path()).unwrap();
+        let corrupt = directory.path().join("lease-truncada.json");
+        fs::write(&corrupt, b"{").unwrap();
+
+        assert!(store.active_pairs().is_err());
+        assert!(!corrupt.exists());
+        assert!(directory.path().join("lease-truncada.corrupt").exists());
+        assert!(store.active_pairs().is_err());
+    }
+
+    #[test]
+    fn abertura_quarentena_lease_corrompida_sem_interromper_recuperacao() {
+        let directory = tempfile::tempdir().unwrap();
+        let corrupt = directory.path().join("lease-corrompida.json");
+        fs::write(&corrupt, b"{").unwrap();
+
+        let store = LeaseStore::open(directory.path()).unwrap();
+
+        assert!(!corrupt.exists());
+        assert!(directory.path().join("lease-corrompida.corrupt").exists());
+        assert!(store.active_pairs().is_err());
+    }
+
+    #[test]
+    fn janela_de_quarentena_e_deterministica() {
+        let agora = std::time::UNIX_EPOCH + std::time::Duration::from_secs(10_000);
+        let recente = agora - std::time::Duration::from_secs(3_599);
+        let expirada = agora - std::time::Duration::from_secs(3_600);
+
+        assert!(!quarentena_expirada(recente, agora));
+        assert!(quarentena_expirada(expirada, agora));
+    }
+
+    #[test]
+    fn lease_expirado_e_removido_na_recuperacao() {
+        let directory = tempfile::tempdir().unwrap();
+        let lease_id;
+        {
+            let store = LeaseStore::open(directory.path()).unwrap();
+            let mut lease = store.acquire("conta-a", vec!["c".repeat(64)], 300).unwrap();
+            lease_id = lease.lease_id.clone();
+            lease.expires_at_unix = 0;
+            write_json_atomic(&store.path_for(&lease_id), &lease).unwrap();
+        }
+        let reopened = LeaseStore::open(directory.path()).unwrap();
+        assert!(!reopened.path_for(&lease_id).exists());
+        assert!(reopened.active_pairs().unwrap().is_empty());
+    }
+
+    #[test]
+    fn manifesto_tem_hash_canonico_compativel_com_json_recebido_pelo_alpha_core() {
+        let manifest = FileManifest {
+            file_id: "arquivo-canonico".to_owned(),
+            file_name: "documento.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 7,
+            chunks: vec![ManifestChunk {
+                cas_id: "a".repeat(64),
+                offset: 0,
+                length: 7,
+            }],
+        };
+        let serialized = serializar_manifesto_canonico(&manifest).unwrap();
+        let value = serde_json::to_value(&manifest).unwrap();
+        let recebido_pelo_alpha = serde_json::to_vec(&canonicalizar_json(&value)).unwrap();
+        assert_eq!(serialized, recebido_pelo_alpha);
+        assert_eq!(
+            String::from_utf8(serialized).unwrap(),
+            format!(
+                r#"{{"chunks":[{{"cas_id":"{}","length":7,"offset":0}}],"content_type":"application/octet-stream","file_id":"arquivo-canonico","file_name":"documento.bin","size":7}}"#,
+                "a".repeat(64)
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn callback_http_assina_requisicao_e_entrega_hash_canonico_ao_alpha_core() {
+        let directory = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new().route(
+            "/api/v1/armazenamento/commits",
+            post(receber_callback_teste),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let callback_url = format!("http://{address}/api/v1/armazenamento/commits");
+        let state = test_state_with_callback(directory.path(), callback_url);
+        let manifest = FileManifest {
+            file_id: "arquivo-integracao".to_owned(),
+            file_name: "integracao.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        let (commit, created) = state
+            .commits
+            .persist("conta-teste", "chave-integracao-omega-01", manifest)
+            .unwrap();
+        assert!(created);
+
+        deliver_commit(state.clone(), commit).await;
+
+        assert!(state.commits.pending().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn callback_reenvia_apos_503_e_confirma_apos_200() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn responder(State(tentativas): State<Arc<AtomicUsize>>) -> StatusCode {
+            if tentativas.fetch_add(1, Ordering::SeqCst) == 0 {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::OK
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let tentativas = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new()
+            .route("/api/v1/armazenamento/commits", post(responder))
+            .with_state(tentativas.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let state = test_state_with_callback(
+            directory.path(),
+            format!("http://{address}/api/v1/armazenamento/commits"),
+        );
+        let manifest = FileManifest {
+            file_id: "arquivo-retry-real".to_owned(),
+            file_name: "retry.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        let (commit, created) = state
+            .commits
+            .persist("conta-teste", "chave-retry-http-0001", manifest)
+            .unwrap();
+        assert!(created);
+
+        deliver_commit(state.clone(), commit).await;
+
+        assert_eq!(tentativas.load(Ordering::SeqCst), 2);
+        assert!(state.commits.pending().unwrap().is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn notificacao_reativa_callback_e_dispara_entrega_http() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn responder(State(tentativas): State<Arc<AtomicUsize>>) -> StatusCode {
+            tentativas.fetch_add(1, Ordering::SeqCst);
+            StatusCode::OK
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let tentativas = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let router = Router::new()
+            .route("/api/v1/armazenamento/commits", post(responder))
+            .with_state(tentativas.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        let state = test_state_with_callback(
+            directory.path(),
+            format!("http://{address}/api/v1/armazenamento/commits"),
+        );
+        let manifest = FileManifest {
+            file_id: "arquivo-notificacao".to_owned(),
+            file_name: "notificacao.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        let key = "chave-notificacao-http-01";
+        let (commit, _) = state.commits.persist("conta-teste", key, manifest).unwrap();
+        state
+            .commits
+            .mark_blocked(&commit, "HTTP 401".to_owned())
+            .unwrap();
+        let identity = AuthenticatedAccount {
+            account: "conta-teste".to_owned(),
+            application: "vault".to_owned(),
+            key_id: "vault-test-key".to_owned(),
+            permissions: vec!["omega:acessar".to_owned()],
+        };
+
+        let response = notify_commit(
+            State(state.clone()),
+            Extension(identity),
+            RoutePath(key.to_owned()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if state.commits.pending().unwrap().is_empty() {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(tentativas.load(Ordering::SeqCst), 1);
+        server.abort();
+    }
+
+    #[test]
+    fn manifesto_rejeita_comprimento_diferente_do_payload_cifrado() {
+        assert!(validar_comprimento_chunk(100, 149).unwrap());
+        assert!(!validar_comprimento_chunk(99, 149).unwrap());
+        assert!(validar_comprimento_chunk(100, 48).is_err());
+    }
+
+    #[test]
+    fn retry_usa_backoff_exponencial_com_teto_de_sessenta_segundos() {
+        let mut atraso = 1;
+        let mut sequencia = vec![atraso];
+        for _ in 0..7 {
+            atraso = proximo_backoff_segundos(atraso);
+            sequencia.push(atraso);
+        }
+        assert_eq!(sequencia, vec![1, 2, 4, 8, 16, 32, 60, 60]);
+    }
+
+    #[test]
+    fn callback_bloqueado_sai_da_fila_e_notificacao_reativa() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = CommitStore::open(directory.path()).unwrap();
+        let manifest = FileManifest {
+            file_id: "arquivo-bloqueado".to_owned(),
+            file_name: "vazio.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        let (commit, _) = store
+            .persist("conta-teste", "chave-bloqueio-omega-01", manifest)
+            .unwrap();
+        store.mark_blocked(&commit, "HTTP 401".to_owned()).unwrap();
+        assert!(store.pending().unwrap().is_empty());
+
+        let reativado = store
+            .reset_blocked("conta-teste", "chave-bloqueio-omega-01")
+            .unwrap()
+            .unwrap();
+        assert!(!reativado.callback_blocked);
+        assert_eq!(store.pending().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn outbox_pendente_sobrevive_a_reabertura() {
+        let directory = tempfile::tempdir().unwrap();
+        let commit_dir = directory.path().join("commits");
+        let manifest = FileManifest {
+            file_id: "arquivo-outbox".to_owned(),
+            file_name: "vazio.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 0,
+            chunks: Vec::new(),
+        };
+        let store = CommitStore::open(&commit_dir).unwrap();
+        store
+            .persist("conta-teste", "chave-outbox-omega-01", manifest)
+            .unwrap();
+        drop(store);
+
+        let reopened = CommitStore::open(&commit_dir).unwrap();
+        let pending = reopened.pending().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].idempotency_key, "chave-outbox-omega-01");
+    }
+
+    #[test]
+    fn valida_manifesto_contiguo_e_tamanho_total() {
+        let manifest = FileManifest {
+            file_id: "arquivo".to_owned(),
+            file_name: "arquivo.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            size: 5,
+            chunks: vec![ManifestChunk {
+                cas_id: "00".repeat(32),
+                offset: 0,
+                length: 5,
+            }],
+        };
+        assert!(validate_manifest(&manifest).is_ok());
+        let mut invalid = manifest;
+        invalid.chunks[0].offset = 1;
+        assert!(validate_manifest(&invalid).is_err());
+    }
+    #[test]
+    fn parser_range_http_cobre_intervalo_aberto_sufixo_e_rejeicoes() {
+        assert_eq!(parse_http_range("bytes=2-5", 10).unwrap(), (2, 6));
+        assert_eq!(parse_http_range("bytes=7-", 10).unwrap(), (7, 10));
+        assert_eq!(parse_http_range("bytes=-3", 10).unwrap(), (7, 10));
+        assert!(parse_http_range("bytes=10-", 10).is_err());
+        assert!(parse_http_range("bytes=0-1,4-5", 10).is_err());
+        assert!(parse_http_range("items=0-1", 10).is_err());
+    }
+
+
+}
