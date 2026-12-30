@@ -1732,7 +1732,7 @@ async fn transfer_zero_copy(
     use tokio::io::AsyncWriteExt;
 
     socket
-        .write_all(format!("{:X}\\r\\n", verified.length).as_bytes())
+        .write_all(format!("{:X}\r\n", verified.length).as_bytes())
         .await?;
     let mut offset = verified.offset;
     let mut remaining = verified.length;
@@ -1762,7 +1762,7 @@ async fn transfer_zero_copy(
             Err(error) => return Err(error),
         }
     }
-    socket.write_all(b"\\r\\n").await?;
+    socket.write_all(b"\r\n").await?;
     Ok(())
 }
 
