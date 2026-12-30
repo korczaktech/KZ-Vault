@@ -1648,6 +1648,7 @@ async fn download_chunk(
                 total,
                 range.is_some(),
             );
+            response.headers_mut().remove("content-length");
             return response;
         }
     }
@@ -1728,6 +1729,11 @@ async fn transfer_zero_copy(
     socket: Arc<tokio::net::TcpStream>,
     verified: VerifiedCasFileRange,
 ) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    socket
+        .write_all(format!("{:X}\\r\\n", verified.length).as_bytes())
+        .await?;
     let mut offset = verified.offset;
     let mut remaining = verified.length;
     while remaining > 0 {
@@ -1756,6 +1762,7 @@ async fn transfer_zero_copy(
             Err(error) => return Err(error),
         }
     }
+    socket.write_all(b"\\r\\n").await?;
     Ok(())
 }
 
