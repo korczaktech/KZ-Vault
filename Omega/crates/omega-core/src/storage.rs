@@ -1518,12 +1518,12 @@ fn encode_erasure_manifest(segment_id: u64, shards: &crate::erasure::ShardSet) -
     manifest
 }
 
-fn decode_erasure_manifest(
-    bytes: &[u8],
-) -> Result<(u64, crate::erasure::ShardSet), StorageError> {
+fn decode_erasure_manifest(bytes: &[u8]) -> Result<(u64, crate::erasure::ShardSet), StorageError> {
     const HEADER_SIZE: usize = 8 + 8 + 8 + 1 + 1 + 8 + 32 + 1;
     if bytes.len() < HEADER_SIZE || &bytes[..8] != ERASURE_MANIFEST_MAGIC {
-        return Err(StorageError::Corrupt("manifest Reed-Solomon invalido".to_owned()));
+        return Err(StorageError::Corrupt(
+            "manifest Reed-Solomon invalido".to_owned(),
+        ));
     }
     let mut cursor = 8;
     let segment_id = read_manifest_u64(bytes, &mut cursor)?;
@@ -1546,7 +1546,9 @@ fn decode_erasure_manifest(
         || bytes.len() != cursor + shard_count * 32
         || shard_size == 0
     {
-        return Err(StorageError::Corrupt("geometria do manifest Reed-Solomon invalida".to_owned()));
+        return Err(StorageError::Corrupt(
+            "geometria do manifest Reed-Solomon invalida".to_owned(),
+        ));
     }
     let mut shard_hashes = Vec::with_capacity(shard_count);
     for _ in 0..shard_count {
@@ -1577,9 +1579,7 @@ fn read_manifest_u64(bytes: &[u8], cursor: &mut usize) -> Result<u64, StorageErr
         .ok_or_else(|| StorageError::Corrupt("manifest Reed-Solomon truncado".to_owned()))?;
     *cursor = end;
     Ok(u64::from_be_bytes(
-        value
-            .try_into()
-            .expect("fatia de oito bytes validada"),
+        value.try_into().expect("fatia de oito bytes validada"),
     ))
 }
 
@@ -1616,10 +1616,7 @@ fn persist_erasure_archive(
         }
     }
     for (index, shard) in shards.shards.iter().enumerate() {
-        write_file_atomic(
-            &directory.join(format!("shard-{index:02}.bin")),
-            shard,
-        )?;
+        write_file_atomic(&directory.join(format!("shard-{index:02}.bin")), shard)?;
     }
     write_file_atomic(&manifest_path, &manifest)?;
     if let Some(parent) = directory.parent() {
@@ -1672,9 +1669,9 @@ fn recover_erasure_archives(root: &Path) -> Result<usize, StorageError> {
         if healthy {
             continue;
         }
-        let restored = shards
-            .reconstruct(supplied)
-            .map_err(|error| StorageError::Corrupt(format!("falha ao recuperar packfile {segment_id}: {error}")))?;
+        let restored = shards.reconstruct(supplied).map_err(|error| {
+            StorageError::Corrupt(format!("falha ao recuperar packfile {segment_id}: {error}"))
+        })?;
         write_file_atomic(&pack_path, &restored)?;
         recovered += 1;
     }
@@ -2932,6 +2929,4 @@ mod tests {
             assert_eq!(reopened.get_by_cas(&account, cas).unwrap(), *encrypted);
         }
     }
-
-
 }
