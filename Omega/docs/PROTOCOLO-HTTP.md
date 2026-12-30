@@ -168,9 +168,9 @@ O token de servico e privilegiado: `omega:commit:all` permite registrar metadado
 
 ## Leitura parcial de chunks
 
-`GET /api/v1/chunks/{cas_id}` aceita um unico cabecalho HTTP `Range: bytes=start-end`, `bytes=start-` ou `bytes=-suffix`. Intervalos validos retornam `206 Partial Content`, `Content-Range`, `Accept-Ranges: bytes`, `Content-Length` e ETag baseado no CAS. Sem Range, a rota retorna `200 OK`. Intervalos invalidos ou multiplos retornam `416 Range Not Satisfiable` e `Content-Range: bytes */total`.
+`GET /api/v1/chunks/{cas_id}` aceita um unico cabecalho HTTP `Range: bytes=start-end`, `bytes=start-` ou `bytes=-suffix`. Intervalos validos retornam `206 Partial Content`, `Content-Range`, `Accept-Ranges: bytes` e ETag baseado no CAS. Sem Range, a rota retorna `200 OK`. Intervalos invalidos ou multiplos retornam `416 Range Not Satisfiable` e `Content-Range: bytes */total`. O caminho bufferizado inclui `Content-Length`; o caminho Zero-Copy Linux/HTTP/1.1 usa `Transfer-Encoding: chunked`, preservando a mesma representacao e os mesmos bytes.
 
-Antes de expor qualquer intervalo, o Omega verifica o checksum BLAKE3 do payload cifrado completo usando buffer fixo de 64 KiB. A leitura parcial limita memoria, mas realiza uma varredura de integridade e uma segunda leitura do intervalo; nao e sendfile/splice.
+Antes de expor qualquer intervalo, o Omega verifica o checksum BLAKE3 do payload cifrado completo usando buffer fixo de 64 KiB. Em Linux/HTTP/1.1, apos essa verificacao, o intervalo e enviado do arquivo ao socket TCP por `sendfile(2)`, sem copiar os bytes do payload para um buffer de usuario. Se `sendfile` nao for suportado, o Omega usa `splice(2)` atraves de pipe. A verificacao de integridade ainda faz uma leitura sequencial do payload; o Zero-Copy elimina a copia intermediaria durante a transferencia de rede. HTTP/2, outros sistemas operacionais e falha na duplicacao do descritor usam fallback bufferizado.
 
 ## Replicacao interna entre nos
 
