@@ -3581,8 +3581,7 @@ mod tests {
             encrypted.as_slice()
         );
 
-        let range_signed =
-            signed_request("GET", &path, Vec::new(), "application/octet-stream");
+        let range_signed = signed_request("GET", &path, Vec::new(), "application/octet-stream");
         let mut range_headers = range_signed.headers().clone();
         range_headers.insert("range", HeaderValue::from_static("bytes=3-11"));
         let range_response = client
@@ -3591,7 +3590,10 @@ mod tests {
             .send()
             .await
             .unwrap();
-        assert_eq!(range_response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            range_response.status(),
+            reqwest::StatusCode::PARTIAL_CONTENT
+        );
         assert_eq!(
             range_response.headers().get("content-range").unwrap(),
             &format!("bytes 3-11/{}", encrypted.len())
