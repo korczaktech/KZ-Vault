@@ -60,6 +60,7 @@ struct AppConfig {
     cors_origins: Vec<HeaderValue>,
     replication_peers: Vec<String>,
     cluster_secret: Option<[u8; 32]>,
+    erasure_enabled: bool,
 }
 
 impl AppConfig {
@@ -181,6 +182,13 @@ impl AppConfig {
                 return Err("OMEGA_CLUSTER_SECRET_BASE64 obrigatorio quando ha peers".to_owned());
             }
         };
+
+        let erasure_enabled = match std::env::var("OMEGA_ERASURE_ENABLED") {
+            Ok(value) if value.eq_ignore_ascii_case("true") => true,
+            Ok(value) if value.eq_ignore_ascii_case("false") => false,
+            Ok(_) => return Err("OMEGA_ERASURE_ENABLED deve ser true ou false".to_owned()),
+            Err(_) => false,
+        };
         Ok(Self {
             #[cfg(test)]
             jwt_secret: Vec::new(),
@@ -205,6 +213,7 @@ impl AppConfig {
             cors_origins,
             replication_peers,
             cluster_secret,
+            erasure_enabled,
         })
     }
 }
@@ -2659,6 +2668,25 @@ async fn replicate_pending(state: AppState) {
     }
 }
 
+async fn process_closed_packfiles(state: AppState) {
+    loop {
+        let storage = Arc::clone(&state.storage);
+        match tokio::task::spawn_blocking(move || storage.process_closed_segments_erasure()).await {
+            Ok(Ok(processed)) if processed > 0 => {
+                tracing::info!(segments = processed, "paridade Reed-Solomon persistida para packfiles fechados");
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::error!(error = %error, "falha no processamento de packfiles fechados");
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "worker de erasure coding falhou");
+            }
+        }
+        sleep(Duration::from_secs(60)).await;
+    }
+}
+
 fn build_router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/api/v1/chunks/probe", post(probe))
@@ -2707,6 +2735,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::open(config).map_err(std::io::Error::other)?;
     tokio::spawn(retry_pending_callbacks(state.clone()));
     tokio::spawn(replicate_pending(state.clone()));
+    if state.config.erasure_enabled {
+        tokio::spawn(process_closed_packfiles(state.clone()));
+    }
     tokio::spawn(sweep_expired_leases(state.clone()));
     let listener = TcpListener::bind(bind).await?;
     tracing::info!(%bind, "Omega HTTP escutando");
@@ -2772,6 +2803,7 @@ mod tests {
             cors_origins: vec![HeaderValue::from_static("https://korczaktech.com.br")],
             replication_peers: Vec::new(),
             cluster_secret: None,
+            erasure_enabled: false,
         };
         AppState::open(config).unwrap()
     }

@@ -62,13 +62,14 @@ Detalhes do protocolo, endpoints, cabecalhos e provisionamento estao em `docs/PR
 
 O servidor agora oferece leitura HTTP Range para chunks CAS. O armazenamento valida o checksum BLAKE3 do payload completo com buffer de 64 KiB antes de devolver o intervalo solicitado. Isso preserva a integridade com memoria limitada, mas ainda nao e sendfile/splice: a arquitetura Axum atual nao expoe o descritor do socket ao handler e o workspace proibe unsafe.
 
-O `omega-core` expoe `ShardSet`, com codificacao Reed-Solomon, hash BLAKE3 por shard, descarte de shards corrompidos e reconstrucao com qualquer conjunto suficiente. A API `Storage::encode_cas_erasure_shards` integra o codec ao CAS e `Storage::reconstruct_cas_erasure_shards` valida a identidade CAS apos recuperar dados. A persistencia automatica das paridades e a reparacao de packfiles ainda nao estao implementadas; portanto, a redundancia por erasure coding continua incompleta.
+O `omega-core` expoe `ShardSet`, com codificacao Reed-Solomon, hash BLAKE3 por shard, descarte de shards corrompidos e reconstrucao com qualquer conjunto suficiente. A API `Storage::encode_cas_erasure_shards` integra o codec ao CAS e `Storage::reconstruct_cas_erasure_shards` valida a identidade CAS apos recuperar dados. O processamento de packfiles fechados grava sidecars persistentes 4+2 em `OMEGA_DATA_DIR/erasure`; na inicializacao, segmentos ausentes ou corrompidos podem ser reconstruidos com quatro shards validos. O GC remove sidecars quando remove o segmento correspondente.
 
 A replicacao multi-no usa uma outbox duravel em `OMEGA_DATA_DIR/replication`, envio assincrono de payloads cifrados, autenticacao HMAC-SHA256 com timestamp/nonce e retry com backoff. Os nos receptores validam o CAS contra o payload cifrado antes de persistir. A replicacao e opt-in.
 
 Configuracao de cluster:
 - `OMEGA_CLUSTER_SECRET_BASE64`: segredo compartilhado de exatamente 32 bytes, codificado em Base64. Configure-o em todos os nos participantes, inclusive receptores.
 - `OMEGA_REPLICATION_PEERS`: lista separada por virgulas de URLs de origem dos nos remotos, sem endpoint ou barra final; somente HTTPS e loopback HTTP sao aceitos.
+- `OMEGA_ERASURE_ENABLED`: quando `true`, ativa o worker em background que processa packfiles fechados e persiste paridade Reed-Solomon 4+2; padrao `false` para evitar custo de CPU/memoria sem opt-in.
 - Cada no replica apenas para os peers configurados localmente. O endpoint interno e `POST /internal/v1/replication/chunks`.
 
 A verificacao de carga executada no CI usa oito workers concorrentes, grava e le chunks cifrados e valida a integridade final. O benchmark mede throughput no runner; o resultado nao representa desempenho de producao no Render Free.
