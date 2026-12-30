@@ -75,6 +75,30 @@ struct AppConfig {
     erasure_enabled: bool,
 }
 
+fn carregar_chaves_publicas() -> Result<HashMap<String, HashMap<String, String>>, String> {
+    let registros = [(
+        "vault",
+        "8ddff5b3-8196-49e1-919f-9d3eee593cd1",
+        "MAfZBgXRMqC9qWr24hNDUdq6ktkuJ1rfMoDUZEaj5ek=",
+    )];
+    let mut aplicativos = HashMap::new();
+    for (aplicativo, identificador, codificada) in registros {
+        let bytes = BASE64
+            .decode(codificada)
+            .map_err(|_| format!("Chave publica compilada invalida: {aplicativo}/{identificador}"))?;
+        let bytes: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| format!("Tamanho de chave publica compilada invalido: {aplicativo}/{identificador}"))?;
+        VerifyingKey::from_bytes(&bytes)
+            .map_err(|_| format!("Chave Ed25519 compilada invalida: {aplicativo}/{identificador}"))?;
+        aplicativos
+            .entry(aplicativo.to_owned())
+            .or_insert_with(HashMap::new)
+            .insert(identificador.to_owned(), codificada.to_owned());
+    }
+    Ok(aplicativos)
+}
+
 impl AppConfig {
     fn from_env() -> Result<Self, String> {
         let callback_url = std::env::var("ALPHA_CORE_COMMIT_URL").unwrap_or_else(|_| {
@@ -109,12 +133,12 @@ impl AppConfig {
         }
         let callback_token = std::env::var("ALPHA_CORE_TOKEN")
             .map_err(|_| "ALPHA_CORE_TOKEN nao configurado".to_owned())?;
-        let callback_application =
-            std::env::var("ALPHA_CORE_APPLICATION").unwrap_or_else(|_| "vault".to_owned());
-        let callback_version =
-            std::env::var("ALPHA_CORE_VERSION").unwrap_or_else(|_| "0.1.0".to_owned());
-        let callback_key_id = std::env::var("ALPHA_CORE_KEY_ID")
-            .map_err(|_| "ALPHA_CORE_KEY_ID nao configurado".to_owned())?;
+        if callback_token.trim().is_empty() {
+            return Err("ALPHA_CORE_TOKEN nao pode ficar vazio".to_owned());
+        }
+        let callback_application = "vault".to_owned();
+        let callback_version = "0.1.0".to_owned();
+        let callback_key_id = "37cae30c-d11c-41d2-9d54-18ac270ea6ac".to_owned();
         let signing_seed = std::env::var("ALPHA_CORE_SIGNING_SEED_BASE64")
             .map_err(|_| "ALPHA_CORE_SIGNING_SEED_BASE64 nao configurado".to_owned())?;
         let signing_seed = BASE64
@@ -123,10 +147,20 @@ impl AppConfig {
         let callback_signing_key: [u8; 32] = signing_seed
             .try_into()
             .map_err(|_| "A semente Ed25519 do Omega deve conter 32 bytes".to_owned())?;
-        let public_keys_json = std::env::var("OMEGA_PUBLIC_KEYS_JSON")
-            .map_err(|_| "OMEGA_PUBLIC_KEYS_JSON nao configurado".to_owned())?;
-        let public_keys = serde_json::from_str(&public_keys_json)
-            .map_err(|error| format!("OMEGA_PUBLIC_KEYS_JSON invalido: {error}"))?;
+        let chave_publica_esperada = BASE64
+            .decode("sAc/+p5Vz2g+EwVyubRjP1baMXnJZtgdHjOJ5JGQRxk=")
+            .map_err(|_| "Chave publica de provisionamento do Omega invalida".to_owned())?;
+        let chave_publica_esperada: [u8; 32] = chave_publica_esperada
+            .try_into()
+            .map_err(|_| "Tamanho da chave publica de provisionamento do Omega invalido".to_owned())?;
+        let chave_publica_derivada = SigningKey::from_bytes(&callback_signing_key).verifying_key();
+        if chave_publica_derivada.to_bytes() != chave_publica_esperada {
+            return Err(
+                "ALPHA_CORE_SIGNING_SEED_BASE64 nao corresponde a chave ativa compilada do Omega"
+                    .to_owned(),
+            );
+        }
+        let public_keys = carregar_chaves_publicas()?;
         let cors_origins_text = std::env::var("OMEGA_CORS_ORIGINS")
             .unwrap_or_else(|_| "https://korczaktech.com.br".to_owned());
         let cors_origins = cors_origins_text
