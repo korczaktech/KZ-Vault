@@ -2,36 +2,36 @@
 
 mod replication;
 
+#[cfg(target_os = "linux")]
+use rustix::fs::sendfile;
+#[cfg(target_os = "linux")]
+use rustix::pipe::{SpliceFlags, pipe, splice};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::net::SocketAddr;
+#[cfg(target_os = "linux")]
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 #[cfg(target_os = "linux")]
-use std::os::fd::OwnedFd;
-#[cfg(target_os = "linux")]
 use tokio::io::unix::AsyncFd;
-#[cfg(target_os = "linux")]
-use rustix::fs::sendfile;
-#[cfg(target_os = "linux")]
-use rustix::pipe::{pipe, splice, SpliceFlags};
 #[cfg(test)]
 use tokio::sync::Barrier;
 use tokio::sync::Mutex as AsyncMutex;
 
 use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{Extension, Path as RoutePath, Request, State};
 #[cfg(target_os = "linux")]
 use axum::extract::connect_info::{ConnectInfo, Connected};
-#[cfg(target_os = "linux")]
-use axum::serve::IncomingStream;
+use axum::extract::{Extension, Path as RoutePath, Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
+#[cfg(target_os = "linux")]
+use axum::serve::IncomingStream;
 use axum::{Json, Router};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -39,9 +39,9 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hmac::{Hmac, Mac};
 #[cfg(test)]
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
-use omega_core::{AccountId, Storage, StorageConfig, StorageError, encrypted_content_id};
 #[cfg(target_os = "linux")]
 use omega_core::VerifiedCasFileRange;
+use omega_core::{AccountId, Storage, StorageConfig, StorageError, encrypted_content_id};
 use replication::ReplicationOutbox;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -1636,7 +1636,14 @@ async fn download_chunk(
                 StatusCode::OK
             };
             let mut response = (status, body).into_response();
-            set_download_headers(response.headers_mut(), cas_text.as_str(), start, end, total, range.is_some());
+            set_download_headers(
+                response.headers_mut(),
+                cas_text.as_str(),
+                start,
+                end,
+                total,
+                range.is_some(),
+            );
             return response;
         }
     }
@@ -1678,17 +1685,27 @@ fn set_download_headers(
     total: u64,
     partial: bool,
 ) {
-    headers.insert("content-type", HeaderValue::from_static("application/octet-stream"));
+    headers.insert(
+        "content-type",
+        HeaderValue::from_static("application/octet-stream"),
+    );
     headers.insert("accept-ranges", HeaderValue::from_static("bytes"));
-    headers.insert("content-length", (end - start).to_string().parse().expect("length valido"));
+    headers.insert(
+        "content-length",
+        (end - start).to_string().parse().expect("length valido"),
+    );
     headers.insert(
         "etag",
-        format!("\"{}\"", cas_text.to_ascii_lowercase()).parse().expect("ETag valido"),
+        format!("\"{}\"", cas_text.to_ascii_lowercase())
+            .parse()
+            .expect("ETag valido"),
     );
     if partial {
         headers.insert(
             "content-range",
-            format!("bytes {}-{}/{total}", start, end - 1).parse().expect("header valido"),
+            format!("bytes {}-{}/{total}", start, end - 1)
+                .parse()
+                .expect("header valido"),
         );
     }
 }
@@ -4631,5 +4648,4 @@ mod tests {
         transfer_with_splice(&socket, &file, 7, 12).await.unwrap();
         assert_eq!(receiver.await.unwrap(), b"789abcdefghi");
     }
-
 }
