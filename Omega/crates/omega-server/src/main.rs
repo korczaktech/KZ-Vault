@@ -9,12 +9,24 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::os::fd::OwnedFd;
+#[cfg(target_os = "linux")]
+use tokio::io::unix::AsyncFd;
+#[cfg(target_os = "linux")]
+use rustix::fs::sendfile;
+#[cfg(target_os = "linux")]
+use rustix::pipe::{pipe, splice, SpliceFlags};
 #[cfg(test)]
 use tokio::sync::Barrier;
 use tokio::sync::Mutex as AsyncMutex;
 
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Extension, Path as RoutePath, Request, State};
+#[cfg(target_os = "linux")]
+use axum::extract::connect_info::{ConnectInfo, Connected};
+#[cfg(target_os = "linux")]
+use axum::serve::IncomingStream;
 use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -28,6 +40,8 @@ use hmac::{Hmac, Mac};
 #[cfg(test)]
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode};
 use omega_core::{AccountId, Storage, StorageConfig, StorageError, encrypted_content_id};
+#[cfg(target_os = "linux")]
+use omega_core::VerifiedCasFileRange;
 use replication::ReplicationOutbox;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -261,6 +275,19 @@ struct IntrospectionResponse {
 enum IntrospectionError {
     Rejected,
     Unavailable(String),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Clone)]
+struct ConnectionSocket(Arc<OwnedFd>);
+
+#[cfg(target_os = "linux")]
+impl<'a> Connected<IncomingStream<'a, TcpListener>> for ConnectionSocket {
+    fn connect_info(stream: IncomingStream<'a, TcpListener>) -> Self {
+        let socket = rustix::io::dup(stream.io())
+            .expect("nao foi possivel duplicar o descritor do socket TCP");
+        Self(Arc::new(socket))
+    }
 }
 
 #[derive(Clone)]
@@ -1537,8 +1564,10 @@ async fn download_chunk(
     State(state): State<AppState>,
     Extension(identity): Extension<AuthenticatedAccount>,
     RoutePath(cas_text): RoutePath<String>,
-    headers: HeaderMap,
+    request: Request,
 ) -> Response {
+    let request_version = request.version();
+    let headers = request.headers();
     let bytes = match hex::decode(&cas_text) {
         Ok(bytes) if bytes.len() == 32 => bytes,
         _ => {
@@ -1584,6 +1613,34 @@ async fn download_chunk(
         None => None,
     };
     let (start, end) = range.unwrap_or((0, total));
+    #[cfg(target_os = "linux")]
+    if request_version == axum::http::Version::HTTP_11 {
+        if let Some(ConnectInfo(connection)) =
+            request.extensions().get::<ConnectInfo<ConnectionSocket>>()
+        {
+            let verified = match state.storage.open_by_cas_range(&account, &cas, start, end) {
+                Ok(result) => result,
+                Err(error) => return storage_error(error),
+            };
+            if verified.total != total {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "indice_inconsistente",
+                    "Tamanho do chunk mudou durante a leitura",
+                );
+            }
+            let body = zero_copy_body(connection.0.clone(), verified);
+            let status = if range.is_some() {
+                StatusCode::PARTIAL_CONTENT
+            } else {
+                StatusCode::OK
+            };
+            let mut response = (status, body).into_response();
+            set_download_headers(response.headers_mut(), cas_text.as_str(), start, end, total, range.is_some());
+            return response;
+        }
+    }
+
     let (payload, verified_total) = match state.storage.get_by_cas_range(&account, &cas, start, end)
     {
         Ok(result) => result,
@@ -1601,33 +1658,133 @@ async fn download_chunk(
     } else {
         StatusCode::OK
     };
-    let payload_length = payload.len();
     let mut response = (status, Body::from(payload)).into_response();
-    let response_headers = response.headers_mut();
-    response_headers.insert(
-        "content-type",
-        HeaderValue::from_static("application/octet-stream"),
+    set_download_headers(
+        response.headers_mut(),
+        cas_text.as_str(),
+        start,
+        end,
+        total,
+        range.is_some(),
     );
-    response_headers.insert("accept-ranges", HeaderValue::from_static("bytes"));
-    response_headers.insert(
-        "content-length",
-        payload_length.to_string().parse().expect("length valido"),
-    );
-    response_headers.insert(
+    response
+}
+
+fn set_download_headers(
+    headers: &mut HeaderMap,
+    cas_text: &str,
+    start: u64,
+    end: u64,
+    total: u64,
+    partial: bool,
+) {
+    headers.insert("content-type", HeaderValue::from_static("application/octet-stream"));
+    headers.insert("accept-ranges", HeaderValue::from_static("bytes"));
+    headers.insert("content-length", (end - start).to_string().parse().expect("length valido"));
+    headers.insert(
         "etag",
-        format!("\"{}\"", cas_text.to_ascii_lowercase())
-            .parse()
-            .expect("ETag valido"),
+        format!("\"{}\"", cas_text.to_ascii_lowercase()).parse().expect("ETag valido"),
     );
-    if range.is_some() {
-        response_headers.insert(
+    if partial {
+        headers.insert(
             "content-range",
-            format!("bytes {}-{}/{total}", start, end - 1)
-                .parse()
-                .expect("header valido"),
+            format!("bytes {}-{}/{total}", start, end - 1).parse().expect("header valido"),
         );
     }
-    response
+}
+
+#[cfg(target_os = "linux")]
+fn zero_copy_body(socket: Arc<OwnedFd>, verified: VerifiedCasFileRange) -> Body {
+    let stream = futures_util::stream::once(async move {
+        transfer_zero_copy(socket, verified).await?;
+        Ok::<Bytes, std::io::Error>(Bytes::new())
+    });
+    Body::from_stream(stream)
+}
+
+#[cfg(target_os = "linux")]
+async fn transfer_zero_copy(
+    socket: Arc<OwnedFd>,
+    verified: VerifiedCasFileRange,
+) -> std::io::Result<()> {
+    let socket = AsyncFd::new(socket)?;
+    let mut offset = verified.offset;
+    let mut remaining = verified.length;
+    while remaining > 0 {
+        let mut readiness = socket.writable().await?;
+        let attempt = readiness.try_io(|inner| {
+            sendfile(
+                inner.get_ref(),
+                &verified.file,
+                Some(&mut offset),
+                usize::try_from(remaining).unwrap_or(usize::MAX),
+            )
+            .map_err(std::io::Error::from)
+        });
+        match attempt {
+            Ok(Ok(0)) => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+            Ok(Ok(sent)) => remaining -= sent as u64,
+            Ok(Err(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+                ) =>
+            {
+                return transfer_with_splice(&socket, &verified.file, offset, remaining).await;
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => continue,
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+async fn transfer_with_splice(
+    socket: &AsyncFd<Arc<OwnedFd>>,
+    file: &std::fs::File,
+    mut offset: u64,
+    mut remaining: u64,
+) -> std::io::Result<()> {
+    let (pipe_read, pipe_write) = pipe().map_err(std::io::Error::from)?;
+    while remaining > 0 {
+        let requested = usize::try_from(remaining.min(16 * 1024)).expect("limite pequeno");
+        let moved = splice(
+            file,
+            Some(&mut offset),
+            &pipe_write,
+            None,
+            requested,
+            SpliceFlags::NONBLOCK,
+        )
+        .map_err(std::io::Error::from)?;
+        if moved == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        }
+        let mut pending = moved;
+        while pending > 0 {
+            let mut readiness = socket.writable().await?;
+            let attempt = readiness.try_io(|inner| {
+                splice(
+                    &pipe_read,
+                    None,
+                    inner.get_ref(),
+                    None,
+                    pending,
+                    SpliceFlags::NONBLOCK,
+                )
+                .map_err(std::io::Error::from)
+            });
+            match attempt {
+                Ok(Ok(0)) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
+                Ok(Ok(sent)) => pending -= sent,
+                Ok(Err(error)) => return Err(error),
+                Err(_) => continue,
+            }
+        }
+        remaining -= moved as u64;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -2744,7 +2901,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(sweep_expired_leases(state.clone()));
     let listener = TcpListener::bind(bind).await?;
     tracing::info!(%bind, "Omega HTTP escutando");
-    axum::serve(listener, build_router(state))
+    #[cfg(target_os = "linux")]
+    let server = axum::serve(
+        listener,
+        build_router(state).into_make_service_with_connect_info::<ConnectionSocket>(),
+    );
+    #[cfg(not(target_os = "linux"))]
+    let server = axum::serve(listener, build_router(state));
+    server
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
