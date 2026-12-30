@@ -4291,19 +4291,16 @@ mod tests {
 
         let response = app.clone().oneshot(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::CREATED);
-        assert_eq!(
-            state.storage.get_by_cas(&account, &cas).unwrap(),
-            encrypted
+        assert_eq!(state.storage.get_by_cas(&account, &cas).unwrap(), encrypted);
+        assert!(
+            state
+                .leases
+                .active_pairs()
+                .unwrap()
+                .contains(&("conta-teste".to_owned(), cas_text.clone()))
         );
-        assert!(state
-            .leases
-            .active_pairs()
-            .unwrap()
-            .contains(&("conta-teste".to_owned(), cas_text.clone())));
 
         let replay = app.oneshot(request()).await.unwrap();
         assert_eq!(replay.status(), StatusCode::CONFLICT);
     }
-
-
 }
