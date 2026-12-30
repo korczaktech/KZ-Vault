@@ -2459,11 +2459,12 @@ async fn receive_replication(
     if let Err(response) = verify_cluster_request(&state, &headers, &body) {
         return response;
     }
+    let _gc_guard = state.gc_lock.lock().await;
     let account_text = match header_value(&headers, "x-omega-account-id") {
         Some(value) => value,
         None => return error_response(StatusCode::BAD_REQUEST, "conta_ausente", "Conta ausente"),
     };
-    let account = match AccountId::new(account_text) {
+    let account = match AccountId::new(account_text.clone()) {
         Ok(account) => account,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, "conta_invalida", error),
     };
@@ -2494,15 +2495,32 @@ async fn receive_replication(
         }
     }
     match state.storage.put_encrypted_payload(&account, &body) {
-        Ok(block_id) => (
-            StatusCode::CREATED,
-            Json(serde_json::json!({
-                "persistido": true,
-                "block_id": block_id.to_string(),
-                "cas_id": cas_text
-            })),
-        )
-            .into_response(),
+        Ok(block_id) => {
+            let lease = match state.leases.acquire(
+                &account_text,
+                vec![cas_text.to_ascii_lowercase()],
+                state.config.upload_lease_ttl_secs,
+            ) {
+                Ok(lease) => lease,
+                Err(error) => {
+                    return error_response(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "lease_replica_indisponivel",
+                        format!("Chunk replicado, mas nao foi possivel proteger a lease: {error}"),
+                    );
+                }
+            };
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({
+                    "persistido": true,
+                    "block_id": block_id.to_string(),
+                    "cas_id": cas_text,
+                    "lease_id": lease.lease_id
+                })),
+            )
+                .into_response()
+        }
         Err(error) => storage_error(error),
     }
 }
@@ -2515,6 +2533,10 @@ async fn replicate_pending(state: AppState) {
                     if job.next_attempt_unix > unix_now() {
                         continue;
                     }
+                    let secret = match state.config.cluster_secret.as_ref() {
+                        Some(secret) => secret,
+                        None => continue,
+                    };
                     let account = match AccountId::new(job.account_id.clone()) {
                         Ok(account) => account,
                         Err(error) => {
@@ -2533,7 +2555,20 @@ async fn replicate_pending(state: AppState) {
                     };
                     let mut cas = [0_u8; 32];
                     cas.copy_from_slice(&cas_bytes);
-                    let payload = match state.storage.get_by_cas(&account, &cas) {
+                    let payload = {
+                        let _gc_guard = state.gc_lock.lock().await;
+                        if let Err(error) = state.leases.acquire(
+                            &job.account_id,
+                            vec![job.cas_id.clone()],
+                            state.config.upload_lease_ttl_secs,
+                        ) {
+                            tracing::error!(error = %error, cas_id = %job.cas_id, "falha ao proteger chunk durante replicacao");
+                            let _ = state.replication.defer(&job.account_id, &job.cas_id);
+                            continue;
+                        }
+                        state.storage.get_by_cas(&account, &cas)
+                    };
+                    let payload = match payload {
                         Ok(payload) => payload,
                         Err(error) => {
                             tracing::error!(error = %error, cas_id = %job.cas_id, "payload ausente para replicacao");
@@ -2541,11 +2576,7 @@ async fn replicate_pending(state: AppState) {
                             continue;
                         }
                     };
-                    let body = payload;
-                    let secret = match state.config.cluster_secret.as_ref() {
-                        Some(secret) => secret,
-                        None => continue,
-                    };
+                    let body = Bytes::from(payload);
                     let mut failed = false;
                     for peer in &job.peers {
                         if job.delivered_peers.contains(peer) {
