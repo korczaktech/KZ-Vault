@@ -4249,4 +4249,61 @@ mod tests {
         assert!(parse_http_range("bytes=0-1,4-5", 10).is_err());
         assert!(parse_http_range("items=0-1", 10).is_err());
     }
+
+    #[tokio::test]
+    async fn replicacao_assinada_persiste_chunk_cifrado_e_rejeita_replay() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = test_state(directory.path());
+        let secret = [0x5a_u8; 32];
+        state.config.cluster_secret = Some(secret);
+
+        let account = AccountId::new("conta-teste").unwrap();
+        let master_key = AccountMasterKey::new([0x31_u8; 32]);
+        let encrypted = encrypt_chunk(&account, &master_key, b"chunk replicado entre nos").unwrap();
+        let cas = encrypted_content_id(&encrypted).unwrap();
+        let cas_text = hex::encode(cas);
+        let timestamp = unix_now().to_string();
+        let nonce = "replication-test-nonce-0001";
+        let signature = cluster_signature(
+            &secret,
+            &timestamp,
+            nonce,
+            "conta-teste",
+            &cas_text,
+            &encrypted,
+        )
+        .unwrap();
+
+        let app = build_router(state.clone());
+        let request = || {
+            Request::builder()
+                .method("POST")
+                .uri("/internal/v1/replication/chunks")
+                .header("content-type", "application/octet-stream")
+                .header("x-omega-account-id", "conta-teste")
+                .header("x-omega-cas-id", cas_text.as_str())
+                .header("x-omega-cluster-timestamp", timestamp.as_str())
+                .header("x-omega-cluster-nonce", nonce)
+                .header("x-omega-cluster-signature", signature.as_str())
+                .body(Body::from(encrypted.clone()))
+                .unwrap()
+        };
+
+        let response = app.clone().oneshot(request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(
+            state.storage.get_by_cas(&account, &cas).unwrap(),
+            encrypted
+        );
+        assert!(state
+            .leases
+            .active_pairs()
+            .unwrap()
+            .contains(&("conta-teste".to_owned(), cas_text.clone())));
+
+        let replay = app.oneshot(request()).await.unwrap();
+        assert_eq!(replay.status(), StatusCode::CONFLICT);
+    }
+
+
 }
