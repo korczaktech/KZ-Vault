@@ -136,35 +136,32 @@ A remocao logica de um arquivo e registrada no Alpha Core por `POST /api/v1/arma
 
 ## Configuracao do servidor Omega
 
-Variaveis obrigatorias:
+Segredos obrigatorios no Render:
 
-- `OMEGA_PUBLIC_KEYS_JSON`: objeto JSON no formato `{"vault":{"identificador-chave":"chave-publica-ed25519-base64"}}`.
-- `ALPHA_CORE_COMMIT_URL`: `https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/commits`.
-- `ALPHA_CORE_TOKEN`: JWT de servico emitido pelo Alpha Core para a aplicacao `vault`, com `gateway:acessar`, `omega:commit:all`, `omega:auth:validate`, `omega:gc:verify` e `omega:references:manage`.
-- `ALPHA_CORE_INTROSPECTION_URL` (padrao `https://api.alphacore.korczaktech.com.br/api/v1/gateway/introspect`).
-- `ALPHA_CORE_GC_VERIFY_URL` (padrao `https://api.alphacore.korczaktech.com.br/api/v1/armazenamento/gc/verify-orphans`).
-- `ALPHA_CORE_KEY_ID`: identificador da chave publica correspondente a semente privada do servico.
-- `ALPHA_CORE_SIGNING_SEED_BASE64`: semente Ed25519 de 32 bytes, Base64, cuja chave publica esteja registrada no Alpha Core.
+- `ALPHA_CORE_TOKEN`: JWT de servico para `vault`, com `gateway:acessar`, `omega:commit:all`, `omega:auth:validate`, `omega:gc:verify` e `omega:references:manage`.
+- `ALPHA_CORE_SIGNING_SEED_BASE64`: semente Ed25519 de 32 bytes, Base64, exclusiva do servico Omega.
+- `OMEGA_CLUSTER_SECRET_BASE64`: segredo compartilhado HMAC, obrigatorio somente quando `OMEGA_REPLICATION_PEERS` estiver configurado.
 
-Variaveis opcionais:
+Configuracao publica compilada no repositorio:
 
-- `OMEGA_BIND` (padrao `0.0.0.0:10000`)
-- `OMEGA_DATA_DIR` (padrao `./omega-data`; deve apontar para armazenamento persistente)
-- `ALPHA_CORE_APPLICATION` (padrao `vault`)
-- `ALPHA_CORE_VERSION` (padrao `0.1.0`)
+- Aplicativo: `vault`.
+- Versao autorizada: `0.1.0`.
+- Identidade de servico: `37cae30c-d11c-41d2-9d54-18ac270ea6ac`, chave publica `sAc/+p5Vz2g+EwVyubRjP1baMXnJZtgdHjOJ5JGQRxk=`.
+- Chave publica de cliente autorizada: `vault/8ddff5b3-8196-49e1-919f-9d3eee593cd1`, chave `MAfZBgXRMqC9qWr24hNDUdq6ktkuJ1rfMoDUZEaj5ek=`.
+
+O Omega verifica no startup se `ALPHA_CORE_SIGNING_SEED_BASE64` deriva exatamente a chave publica da identidade de servico compilada. Os identificadores, versoes e chaves publicas nao precisam ser configurados no Render. `ALPHA_CORE_COMMIT_URL`, `ALPHA_CORE_INTROSPECTION_URL` e `ALPHA_CORE_GC_VERIFY_URL` possuem padroes; `OMEGA_BIND`, `OMEGA_DATA_DIR`, `OMEGA_CORS_ORIGINS`, `OMEGA_UPLOAD_LEASE_TTL_SECS`, `OMEGA_REPLICATION_PEERS` e `OMEGA_ERASURE_ENABLED` sao configuracoes operacionais opcionais.
 
 Nunca coloque a chave mestra da conta no servidor. Ela permanece no cliente WASM.
 
-
 ## Provisionamento da identidade de servico
 
-1. Gere uma chave Ed25519 exclusiva para o servico Omega. Guarde a semente privada em `ALPHA_CORE_SIGNING_SEED_BASE64`.
-2. Cadastre a chave publica Base64 e a versao Vault em `configuracao_sistema` no banco MongoDB do Alpha Core, no documento `_id: "principal"`, nos campos `chaves_aplicativos.vault` e `versoes_aplicativos.vault`.
-3. Reinicie o Alpha Core para carregar a configuracao central.
-4. Com a sessao de fundador, chame `POST /api/v1/privado/armazenamento/servico/token` com `{"identificador_chave":"82e86ddf-a576-4f48-b16a-449a72da1265","versao_aplicativo":"0.1.0"}`. A rota exige `identidade:gerenciar` e confirma o fundador no MongoDB.
-5. Copie o campo `token` da resposta para `ALPHA_CORE_TOKEN` no ambiente do Omega. O JWT expira em 30 dias e pode ser reemitido pela mesma rota.
+1. A chave de servico ativa e `37cae30c-d11c-41d2-9d54-18ac270ea6ac`. A chave `82e86ddf-a576-4f48-b16a-449a72da1265` foi revogada antes da ativacao e nao deve ser reutilizada.
+2. A chave publica e a versao autorizada ficam compiladas no Alpha Core (`src/configuracao.rs`) e a lista de chaves de clientes fica compilada no Omega. O MongoDB do Alpha Core conserva o registro operacional da identidade para estado e revogacao.
+3. A semente privada correspondente a chave publica de servico fica no secret `ALPHA_CORE_SIGNING_SEED_BASE64` do Render. O startup do Omega valida a correspondencia criptografica.
+4. Com uma sessao de fundador, emita o JWT por `POST /api/v1/privado/armazenamento/servico/token` usando `{"identificador_chave":"37cae30c-d11c-41d2-9d54-18ac270ea6ac","versao_aplicativo":"0.1.0"}`.
+5. Armazene o campo `token` da resposta em `ALPHA_CORE_TOKEN` nos secrets do Render. O JWT expira em 30 dias e pode ser reemitido pela mesma rota.
 
-O token de servico e privilegiado: `omega:commit:all` permite registrar metadados de qualquer conta. Nao reutilize essa chave para clientes. A semente privada permanece exclusivamente no ambiente do Omega; somente a chave publica fica no MongoDB do Alpha Core.
+O token de servico e privilegiado: `omega:commit:all` permite registrar metadados de qualquer conta. Nao reutilize a chave privada de servico para clientes. A semente privada permanece exclusivamente no ambiente do Omega.
 
 ## Leitura parcial de chunks
 
