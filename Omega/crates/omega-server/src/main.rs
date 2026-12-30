@@ -4688,7 +4688,7 @@ mod tests {
             bytes
         });
         transfer_zero_copy(socket, verified).await.unwrap();
-        assert_eq!(receiver.await.unwrap(), b"C\\r\\n789abcdefghi\\r\\n");
+        assert_eq!(receiver.await.unwrap(), b"C\r\n789abcdefghi\r\n");
     }
 
     #[cfg(target_os = "linux")]
