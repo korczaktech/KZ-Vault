@@ -144,8 +144,8 @@ impl AppConfig {
         let mut replication_peers = Vec::with_capacity(configured_peers.len());
         let mut unique_peers = HashSet::new();
         for peer in configured_peers {
-            let parsed = reqwest::Url::parse(&peer)
-                .map_err(|_| format!("URL de peer invalida: {peer}"))?;
+            let parsed =
+                reqwest::Url::parse(&peer).map_err(|_| format!("URL de peer invalida: {peer}"))?;
             let secure = parsed.scheme() == "https";
             let loopback = parsed.scheme() == "http"
                 && matches!(parsed.host_str(), Some("127.0.0.1") | Some("[::1]"));

@@ -469,11 +469,12 @@ impl Storage {
         shard_set: &crate::erasure::ShardSet,
         supplied: Vec<Option<Vec<u8>>>,
     ) -> Result<Vec<u8>, StorageError> {
-        let payload = shard_set
-            .reconstruct(supplied)
-            .map_err(|error| StorageError::Corrupt(format!("falha na reconstrucao Reed-Solomon: {error}")))?;
-        let actual = encrypted_content_id(&payload)
-            .map_err(|error| StorageError::Corrupt(format!("payload cifrado reconstruido invalido: {error}")))?;
+        let payload = shard_set.reconstruct(supplied).map_err(|error| {
+            StorageError::Corrupt(format!("falha na reconstrucao Reed-Solomon: {error}"))
+        })?;
+        let actual = encrypted_content_id(&payload).map_err(|error| {
+            StorageError::Corrupt(format!("payload cifrado reconstruido invalido: {error}"))
+        })?;
         if &actual != identifier {
             return Err(StorageError::Corrupt(
                 "CAS reconstruido nao corresponde ao identificador solicitado".to_owned(),
@@ -2590,13 +2591,19 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let storage = Storage::open(directory.path(), StorageConfig::default()).unwrap();
         let account = account();
-        let encrypted = encrypt_chunk(&account, &master_key(), b"payload protegido por shards").unwrap();
+        let encrypted =
+            encrypt_chunk(&account, &master_key(), b"payload protegido por shards").unwrap();
         let cas = encrypted_content_id(&encrypted).unwrap();
         storage.put_encrypted_payload(&account, &encrypted).unwrap();
         let shard_set = storage
             .encode_cas_erasure_shards(&account, &cas, 4, 2)
             .unwrap();
-        let mut supplied = shard_set.shards.iter().cloned().map(Some).collect::<Vec<_>>();
+        let mut supplied = shard_set
+            .shards
+            .iter()
+            .cloned()
+            .map(Some)
+            .collect::<Vec<_>>();
         supplied[0] = None;
         supplied[4] = None;
         let recovered = storage
@@ -2604,6 +2611,4 @@ mod tests {
             .unwrap();
         assert_eq!(recovered, encrypted);
     }
-
-
 }

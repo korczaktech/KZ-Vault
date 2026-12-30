@@ -103,10 +103,9 @@ impl ReplicationOutbox {
             let job: ReplicationJob = match serde_json::from_slice(&bytes) {
                 Ok(job) => job,
                 Err(error) => {
-                    let quarantine = entry.path().with_extension(format!(
-                        "{}.corrupt",
-                        uuid::Uuid::new_v4()
-                    ));
+                    let quarantine = entry
+                        .path()
+                        .with_extension(format!("{}.corrupt", uuid::Uuid::new_v4()));
                     fs::rename(entry.path(), quarantine).map_err(|rename_error| {
                         format!(
                             "corrupt replication job {}: {error}; quarantine failed: {rename_error}",
@@ -257,6 +256,4 @@ mod tests {
             .unwrap();
         assert!(queue.pending().unwrap().is_empty());
     }
-
-
 }
