@@ -1714,7 +1714,7 @@ async fn transfer_zero_copy(
         let mut readiness = socket.writable().await?;
         let attempt = readiness.try_io(|inner| {
             sendfile(
-                inner.get_ref(),
+                inner.as_ref(),
                 &verified.file,
                 Some(&mut offset),
                 usize::try_from(remaining).unwrap_or(usize::MAX),
@@ -1768,7 +1768,7 @@ async fn transfer_with_splice(
                 splice(
                     &pipe_read,
                     None,
-                    inner.get_ref(),
+                    inner.as_ref(),
                     None,
                     pending,
                     SpliceFlags::NONBLOCK,
@@ -4571,4 +4571,65 @@ mod tests {
         );
         assert!(source_state.replication.pending().unwrap().is_empty());
     }
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn sendfile_transfere_intervalo_diretamente_para_socket_tcp() {
+        use tokio::io::AsyncReadExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("payload.bin");
+        std::fs::write(&path, b"0123456789abcdefghijklmnopqrstuvwxyz").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (server, client) = tokio::join!(
+            async { listener.accept().await.unwrap().0 },
+            tokio::net::TcpStream::connect(address)
+        );
+        let mut client = client.unwrap();
+        let socket = Arc::new(rustix::io::dup(&server).unwrap());
+        let verified = VerifiedCasFileRange {
+            file: File::open(path).unwrap(),
+            offset: 7,
+            length: 12,
+            total: 36,
+        };
+
+        let receiver = tokio::spawn(async move {
+            let mut bytes = vec![0_u8; 12];
+            client.read_exact(&mut bytes).await.unwrap();
+            bytes
+        });
+        transfer_zero_copy(socket, verified).await.unwrap();
+        assert_eq!(receiver.await.unwrap(), b"789abcdefghi");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn splice_transfere_intervalo_diretamente_para_socket_tcp() {
+        use tokio::io::AsyncReadExt;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("payload.bin");
+        std::fs::write(&path, b"0123456789abcdefghijklmnopqrstuvwxyz").unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (server, client) = tokio::join!(
+            async { listener.accept().await.unwrap().0 },
+            tokio::net::TcpStream::connect(address)
+        );
+        let mut client = client.unwrap();
+        let socket = AsyncFd::new(Arc::new(rustix::io::dup(&server).unwrap())).unwrap();
+        let file = File::open(path).unwrap();
+
+        let receiver = tokio::spawn(async move {
+            let mut bytes = vec![0_u8; 12];
+            client.read_exact(&mut bytes).await.unwrap();
+            bytes
+        });
+        transfer_with_splice(&socket, &file, 7, 12).await.unwrap();
+        assert_eq!(receiver.await.unwrap(), b"789abcdefghi");
+    }
+
 }
