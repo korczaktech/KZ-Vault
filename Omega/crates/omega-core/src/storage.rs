@@ -1499,6 +1499,8 @@ fn make_cas_key(account: &AccountId, identifier: &[u8; 32]) -> Vec<u8> {
     key
 }
 
+type ErasureArchiveData = (u64, crate::erasure::ShardSet, Vec<Option<Vec<u8>>>);
+
 const ERASURE_MANIFEST_MAGIC: &[u8; 8] = b"OMEGARS1";
 
 fn encode_erasure_manifest(segment_id: u64, shards: &crate::erasure::ShardSet) -> Vec<u8> {
@@ -1626,7 +1628,7 @@ fn persist_erasure_archive(
 
 fn read_erasure_archive(
     directory: &Path,
-) -> Result<(u64, crate::erasure::ShardSet, Vec<Option<Vec<u8>>>), StorageError> {
+) -> Result<ErasureArchiveData, StorageError> {
     let manifest = fs::read(directory.join("manifest.bin"))?;
     let (segment_id, shards) = decode_erasure_manifest(&manifest)?;
     let mut supplied = Vec::with_capacity(shards.shard_hashes.len());
