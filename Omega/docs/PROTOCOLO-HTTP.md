@@ -174,6 +174,6 @@ Antes de expor qualquer intervalo, o Omega verifica o checksum BLAKE3 do payload
 
 ## Replicacao interna entre nos
 
-`POST /internal/v1/replication/chunks` recebe JSON com `account_id`, `cas_id` e `encrypted_payload_base64`. A rota nao usa JWT de usuario: exige HMAC-SHA256 do segredo compartilhado do cluster, timestamp com tolerancia de cinco minutos e nonce de uso unico em memoria. O receptor valida que o BLAKE3/CAS do payload cifrado corresponde ao identificador informado antes de persistir. O payload nunca e descriptografado no servidor.
+`POST /internal/v1/replication/chunks` recebe o payload cifrado bruto (`application/octet-stream`), com `x-omega-account-id` e `x-omega-cas-id`. A rota nao usa JWT de usuario: exige HMAC-SHA256 do segredo compartilhado do cluster, timestamp com tolerancia de cinco minutos e nonce de uso unico em memoria. A assinatura vincula metodo, caminho, timestamp, nonce, conta, CAS e hash SHA-256 do corpo. O receptor valida que o BLAKE3/CAS do payload cifrado corresponde ao identificador informado antes de persistir. O payload nunca e descriptografado no servidor.
 
 A outbox local persiste cada CAS e a lista de peers pendentes, confirma entregas por peer e aplica retry exponencial limitado. Recebimentos de replicacao nao sao reenfileirados, evitando ciclos de replicacao.
