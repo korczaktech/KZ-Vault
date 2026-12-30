@@ -2729,6 +2729,8 @@ mod tests {
                 )]),
             )]),
             cors_origins: vec![HeaderValue::from_static("https://korczaktech.com.br")],
+            replication_peers: Vec::new(),
+            cluster_secret: None,
         };
         AppState::open(config).unwrap()
     }
