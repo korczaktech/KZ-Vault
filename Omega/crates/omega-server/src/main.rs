@@ -1730,15 +1730,28 @@ fn zero_copy_body(socket: Arc<tokio::net::TcpStream>, verified: VerifiedCasFileR
 }
 
 #[cfg(target_os = "linux")]
+async fn write_all_socket(
+    socket: &tokio::net::TcpStream,
+    mut bytes: &[u8],
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        socket.writable().await?;
+        match socket.try_write(bytes) {
+            Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 async fn transfer_zero_copy(
     socket: Arc<tokio::net::TcpStream>,
     verified: VerifiedCasFileRange,
 ) -> std::io::Result<()> {
-    use tokio::io::AsyncWriteExt;
-
-    socket
-        .write_all(format!("{:X}\r\n", verified.length).as_bytes())
-        .await?;
+    write_all_socket(&socket, format!("{:X}\r\n", verified.length).as_bytes()).await?;
     let mut offset = verified.offset;
     let mut remaining = verified.length;
     while remaining > 0 {
@@ -1768,7 +1781,7 @@ async fn transfer_zero_copy(
             Err(error) => return Err(error),
         }
     }
-    socket.write_all(b"\r\n").await?;
+    write_all_socket(&socket, b"\r\n").await?;
     Ok(())
 }
 
