@@ -1757,7 +1757,8 @@ async fn transfer_zero_copy(
                     std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
                 ) =>
             {
-                return transfer_with_splice(&socket, &verified.file, offset, remaining).await;
+                transfer_with_splice(&socket, &verified.file, offset, remaining).await?;
+                remaining = 0;
             }
             Err(error) => return Err(error),
         }
