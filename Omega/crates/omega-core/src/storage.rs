@@ -2879,7 +2879,7 @@ mod tests {
         let directory = tempdir().expect("diretorio temporario");
         let config = StorageConfig {
             max_segment_size: 256,
-            max_block_size: 1024,
+            max_block_size: 128,
         };
         let account = account();
         let key = master_key();
