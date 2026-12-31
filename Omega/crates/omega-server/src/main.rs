@@ -2978,6 +2978,57 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = AppConfig::from_env().map_err(std::io::Error::other)?;
     let bind = config.bind;
     let state = AppState::open(config).map_err(std::io::Error::other)?;
+    #[cfg(not(test))]
+    {
+        match introspect_client_token(
+            &state,
+            &state.config.callback_token,
+            &state.config.callback_application,
+            &state.config.callback_version,
+            &state.config.callback_key_id,
+        )
+        .await
+        {
+            Ok(identity) => {
+                let required_permissions = [
+                    "gateway:acessar",
+                    "omega:commit:all",
+                    "omega:auth:validate",
+                    "omega:gc:verify",
+                    "omega:references:manage",
+                ];
+                let valid_identity = identity.identity.account == "omega-service"
+                    && identity.identity.application == "vault"
+                    && identity.identity.key_id == state.config.callback_key_id
+                    && required_permissions.iter().all(|required| {
+                        identity.identity.permissions.iter().any(|permission| permission == required)
+                    });
+                if !valid_identity {
+                    return Err(std::io::Error::other(
+                        "Alpha Core validou o JWT, mas a identidade ou as permissões do serviço Omega não correspondem ao contrato",
+                    )
+                    .into());
+                }
+                tracing::info!(
+                    application = %identity.identity.application,
+                    key_id = %identity.identity.key_id,
+                    "Identidade de serviço validada pelo Alpha Core"
+                );
+            }
+            Err(IntrospectionError::Rejected) => {
+                return Err(std::io::Error::other(
+                    "Alpha Core rejeitou o JWT de serviço do Omega; inicialização cancelada",
+                )
+                .into());
+            }
+            Err(IntrospectionError::Unavailable(message)) => {
+                tracing::warn!(
+                    error = %message,
+                    "Pré-validação do Alpha Core indisponível; rotas protegidas continuarão fail-closed"
+                );
+            }
+        }
+    }
     tokio::spawn(retry_pending_callbacks(state.clone()));
     tokio::spawn(replicate_pending(state.clone()));
     if state.config.erasure_enabled {
