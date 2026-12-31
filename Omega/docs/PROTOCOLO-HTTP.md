@@ -4,6 +4,8 @@
 
 Todas as rotas abaixo, exceto `GET /health`, exigem JWT HS256 emitido pelo Alpha Core e assinatura Ed25519. As operacoes comuns usam `ALPHA-CORE-REQUEST-V1`; commits com `Idempotency-Key` usam `ALPHA-CORE-REQUEST-V2`, que inclui essa chave na canonizacao assinada. O Omega valida a assinatura localmente e consulta `POST /api/v1/gateway/introspect` no Alpha Core para validar o JWT, permissoes, versao, chave e revogacao. O resultado e armazenado em cache por no maximo 30 segundos; uma indisponibilidade do Alpha Core interrompe a autenticacao com HTTP 503.
 
+Na inicializacao, o Omega executa uma introspeccao assinada do proprio JWT de servico. O processo confirma sujeito `omega-service`, aplicativo `vault`, identificador da chave e as cinco permissoes operacionais exigidas. Se o Alpha Core rejeitar o token ou a identidade nao corresponder ao contrato, a inicializacao e cancelada. Se o Alpha Core estiver temporariamente indisponivel, o processo registra um alerta e inicia; as rotas protegidas continuam fail-closed e respondem HTTP 503 ate que a introspeccao possa ser concluida.
+
 | Metodo | Rota | Funcao |
 |---|---|---|
 | GET | `/health` | Saude do processo |
