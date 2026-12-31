@@ -56,7 +56,7 @@ A Fase 0 e preparatoria e nao compoe os 100% funcionais. Cada fase funcional pos
 - Omega: execucao [51038380805](https://github.com/korczaktech/KZ-Vault/actions/runs/51038380805), Rustfmt, Clippy, testes do omega-core, omega-server, omega-wasm e verificacao WebAssembly aprovados.
 - Alpha Core: execucao [51038298962](https://github.com/korczaktech/Alpha-Core/actions/runs/51038298962), Rustfmt, Clippy, testes, integracao MongoDB, callback HTTP autenticado e build release aprovados.
 
-**Ativacao operacional:** antes de usar o servico implantado, ainda e necessario cadastrar a chave publica exclusiva do Omega em `configuracao_sistema`, emitir o JWT de servico pela rota administrativa e configurar a semente privada/token no ambiente de runtime. Isso e provisionamento de ambiente, nao entregavel de codigo pendente da Fase 3.
+**Ativacao operacional:** provisionamento concluido no Alpha Core e no Render: chave publica exclusiva do Omega cadastrada para `vault`, JWT de servico emitido/rotacionado e armazenado em `ALPHA_CORE_TOKEN`, e semente Ed25519 correspondente armazenada em `ALPHA_CORE_SIGNING_SEED_BASE64`. O Omega valida a correspondencia da semente com a chave publica no startup e agora executa introspeccao assinada do proprio JWT no Alpha Core, conferindo sujeito, aplicativo, identificador e permissoes exigidas. Rejeicao do token ou divergencia de identidade impede a inicializacao; indisponibilidade temporaria do Alpha Core mantem as rotas protegidas fail-closed.
 
 ## Fase 4 — Seguranca operacional e recuperacao (20%)
 
