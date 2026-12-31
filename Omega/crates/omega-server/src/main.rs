@@ -3001,7 +3001,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     && identity.identity.application == "vault"
                     && identity.identity.key_id == state.config.callback_key_id
                     && required_permissions.iter().all(|required| {
-                        identity.identity.permissions.iter().any(|permission| permission == required)
+                        identity.identity.permissions.iter().any(|permission| permission.as_str() == *required)
                     });
                 if !valid_identity {
                     return Err(std::io::Error::other(
