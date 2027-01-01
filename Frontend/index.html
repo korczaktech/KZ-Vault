@@ -134,6 +134,7 @@ const name=$("#registerName").value.trim(),confirmation=$("#registerPasswordConf
 if(!name){toast("Informe seu nome completo.");return;}
 if(password.length<8){toast("A senha deve ter pelo menos 8 caracteres.");return;}
 if(password!==confirmation){toast("As senhas não coincidem.");return;}
+if(!$("#acceptTerms").checked||!$("#acceptPrivacy").checked){toast("Aceite os Termos de Uso e a Política de Privacidade para continuar.");return;}
 toast("Cadastro preparado. A criação de contas será habilitada quando a API do Alpha Core estiver disponível.");
 }else toast("O login será habilitado quando a API de contas do Alpha Core estiver disponível.");
 form.reset();setAuthMode("login");
