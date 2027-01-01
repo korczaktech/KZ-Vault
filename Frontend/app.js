@@ -30,5 +30,6 @@ create:value=>client.request(resource,"create",{method:"POST",body:value}),
 update:(id,value)=>client.request(resource,"update",{method:"PUT",id:required(id,"id"),body:value}),
 remove:id=>client.request(resource,"delete",{method:"DELETE",id:required(id,"id")})
 }]));
-window.VaultData=Object.freeze({models:Object.freeze(models),client,repositories,AlphaCoreUnavailableError});
+const auth=Object.freeze({login:credentials=>client.request("auth","login",{method:"POST",body:credentials}),register:account=>client.request("auth","register",{method:"POST",body:account})});
+window.VaultData=Object.freeze({models:Object.freeze(models),client,repositories,auth,AlphaCoreUnavailableError});
 })();
