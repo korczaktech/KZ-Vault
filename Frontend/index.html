@@ -141,7 +141,7 @@ form.reset();setAuthMode("login");
 });
 ["#newBtn","#orgButton","#profileMenu","#userMenu","#launcherBtn"].forEach(selector=>$(selector).addEventListener("click",showLogin));
 $("#search").addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();showLogin();}});
-$(".nav-item").forEach(button=>button.addEventListener("click",()=>{setSection(button.dataset.section);if(innerWidth<768)closeNav();}));
+$$(".nav-item").forEach(button=>button.addEventListener("click",()=>{setSection(button.dataset.section);if(innerWidth<768)closeNav();}));
 $("#openNav").addEventListener("click",()=>{$("#sidebar").classList.add("mobile-open");$("#scrim").classList.add("visible");});
 function closeNav(){$("#sidebar").classList.remove("mobile-open");$("#scrim").classList.remove("visible");}
 $("#closeNav").addEventListener("click",closeNav);$("#scrim").addEventListener("click",closeNav);
