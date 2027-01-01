@@ -24,7 +24,7 @@ A autenticação real e a persistência remota ainda não podem funcionar: o Alp
 
 ## Validação
 
-O workflow raiz `.github/workflows/frontend-ci.yml` valida o HTML, verifica a sintaxe JavaScript e executa testes automatizados dos modelos e do adaptador.
+O workflow raiz `.github/workflows/frontend-ci.yml` valida o HTML, verifica a sintaxe JavaScript e executa testes automatizados dos modelos e do adaptador, sem clonar o motor Omega.
 
 ## Executar
 
