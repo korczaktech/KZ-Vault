@@ -56,3 +56,9 @@ test("interface permite navegar pela sidebar e exige os dois aceites no cadastro
   assert.match(html, /id="acceptPrivacy" type="checkbox" required/);
   assert.match(html, /if\(!\$\("#acceptTerms"\)\.checked\|\|!\$\("#acceptPrivacy"\)\.checked\)/);
 });
+
+test("registra cliques em todos os itens da sidebar sem usar forEach em querySelector único",()=>{
+  const html=fs.readFileSync("index.html","utf8");
+  assert.match(html, /\$\$\("\.nav-item"\)\.forEach\(button=>button\.addEventListener\("click"/);
+  assert.doesNotMatch(html, /\$\("\.nav-item"\)\.forEach/);
+});
