@@ -7,9 +7,11 @@ Frontend do Vault, produto da Korczak Technologies. A interface inicia em modo l
 - Página local sem dados de demonstração.
 - Aviso abaixo do cabeçalho com acesso ao login.
 - Tela básica de login preparada, sem simular autenticação.
-- Navegação protegida: recursos autenticados direcionam ao login.
+- Navegação livre no modo local: todas as áreas e ferramentas podem ser exploradas, mas operações que utilizam recursos protegidos exigem autenticação.
+- Páginas próprias de Termos de Uso e Política de Privacidade.
 - Modelos de domínio e adaptador de integração preparados para o Alpha Core.
 - Preferências visuais (tema e densidade) permanecem locais; dados de negócio não são persistidos no navegador.
+- Links externos para Vault, Meet, Nexus, Nexa, Korvo, Veya, Web, Formly, Chrona, Pulse, Acta, Memo, People e Klash usam `https://{app}.korczaktech.com.br`.
 - Nenhuma chave privada, credencial de serviço ou segredo do Alpha Core é incluído no frontend.
 
 ## Camada de dados
