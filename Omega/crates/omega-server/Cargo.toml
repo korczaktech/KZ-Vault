@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+e2e-test-keys = []
+
 [dependencies]
 omega-core = { path = "../omega-core" }
 axum = { version = "0.8", features = ["http1", "json", "tokio"] }
