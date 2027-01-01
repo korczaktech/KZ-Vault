@@ -32,3 +32,5 @@ jobs:
         run: node --test tests/*.test.cjs
       - name: Validate SVG assets
         run: python3 -c "import xml.etree.ElementTree as ET; ET.parse('assets/vault-icon.svg'); ET.parse('assets/vault-icon-mono.svg'); print('SVG parsed')"
+
+# Workflow ativado e validado para alterações do Frontend.
