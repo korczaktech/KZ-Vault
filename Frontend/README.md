@@ -22,6 +22,10 @@ Os bytes e chunks dos arquivos continuam sob responsabilidade do Omega. Metadado
 
 A autenticação real e a persistência remota ainda não podem funcionar: o Alpha Core ainda não disponibilizou o contrato de sessão de usuário final e os endpoints de metadados do Vault. O formulário não envia nem armazena credenciais.
 
+## Validação
+
+O workflow raiz `.github/workflows/frontend-ci.yml` valida o HTML, verifica a sintaxe JavaScript e executa testes automatizados dos modelos e do adaptador.
+
 ## Executar
 
 Abra `index.html` ou execute `python3 -m http.server 8000` nesta pasta e acesse `http://localhost:8000`.
