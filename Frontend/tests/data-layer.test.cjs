@@ -40,3 +40,11 @@ test("expõe operações de login e cadastro sem inventar rotas",async()=>{
   await assert.rejects(data.auth.login({email:"a@b.com",password:"12345678"}),error=>error.name==="AlphaCoreUnavailableError");
   await assert.rejects(data.auth.register({name:"Ana",email:"a@b.com",password:"12345678"}),error=>error.name==="AlphaCoreUnavailableError");
 });
+
+test("publica os endereços oficiais dos 14 aplicativos Korczak",()=>{
+  const data=load();
+  assert.equal(data.apps.length,14);
+  for(const app of data.apps){
+    assert.equal(app.url,`https://${app.name.toLowerCase()}.korczaktech.com.br`);
+  }
+});
