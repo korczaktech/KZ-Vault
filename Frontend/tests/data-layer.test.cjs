@@ -34,3 +34,9 @@ test("resolve identificadores somente em rotas declaradas com placeholder",async
   await data.repositories.documents.get("doc/42");
   assert.equal(requestedUrl,"https://alpha.example/vault/documents/doc%2F42");
 });
+
+test("expõe operações de login e cadastro sem inventar rotas",async()=>{
+  const data=load();
+  await assert.rejects(data.auth.login({email:"a@b.com",password:"12345678"}),error=>error.name==="AlphaCoreUnavailableError");
+  await assert.rejects(data.auth.register({name:"Ana",email:"a@b.com",password:"12345678"}),error=>error.name==="AlphaCoreUnavailableError");
+});
