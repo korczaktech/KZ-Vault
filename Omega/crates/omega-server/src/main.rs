@@ -150,11 +150,9 @@ impl AppConfig {
             .map_err(|_| "A semente Ed25519 do Omega deve conter 32 bytes".to_owned())?;
         #[cfg(feature = "e2e-test-keys")]
         let chave_publica_esperada = BASE64
-            .decode(
-                std::env::var("OMEGA_E2E_PUBLIC_KEY_BASE64").map_err(|_| {
-                    "OMEGA_E2E_PUBLIC_KEY_BASE64 obrigatoria na compilacao E2E".to_owned()
-                })?,
-            )
+            .decode(std::env::var("OMEGA_E2E_PUBLIC_KEY_BASE64").map_err(|_| {
+                "OMEGA_E2E_PUBLIC_KEY_BASE64 obrigatoria na compilacao E2E".to_owned()
+            })?)
             .map_err(|_| "Chave publica E2E do Omega invalida".to_owned())?;
 
         #[cfg(not(feature = "e2e-test-keys"))]
