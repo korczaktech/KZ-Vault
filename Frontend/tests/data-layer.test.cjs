@@ -48,4 +48,11 @@ test("publica os endereços oficiais dos 14 aplicativos Korczak",()=>{
     assert.equal(app.url,`https://${app.name.toLowerCase()}.korczaktech.com.br`);
   }
 });
-\ntest("interface permite navegar pela sidebar e exige os dois aceites no cadastro",()=>{\n  const html=fs.readFileSync("index.html","utf8");\n  assert.match(html,/\$\$\("\\.nav-item"\)\.forEach/);\n  assert.match(html,/id="acceptTerms" type="checkbox" required/);\n  assert.match(html,/id="acceptPrivacy" type="checkbox" required/);\n  assert.match(html,/if\(!\$\("#acceptTerms"\)\.checked\|\|!\$\("#acceptPrivacy"\)\.checked\)/);\n});\n
+
+test("interface permite navegar pela sidebar e exige os dois aceites no cadastro",()=>{
+  const html=fs.readFileSync("index.html","utf8");
+  assert.match(html, /\$\$\("\.nav-item"\)\.forEach/);
+  assert.match(html, /id="acceptTerms" type="checkbox" required/);
+  assert.match(html, /id="acceptPrivacy" type="checkbox" required/);
+  assert.match(html, /if\(!\$\("#acceptTerms"\)\.checked\|\|!\$\("#acceptPrivacy"\)\.checked\)/);
+});
