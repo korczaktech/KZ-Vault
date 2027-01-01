@@ -18,8 +18,10 @@ jobs:
       - name: Validate HTML
         run: python3 -c "from html.parser import HTMLParser; from pathlib import Path; p=HTMLParser(); p.feed(Path('index.html').read_text()); p.close(); print('HTML parsed')"
       - name: Validate JavaScript
-        run: python3 -c "import re,pathlib; s=pathlib.Path('index.html').read_text(); scripts=re.findall(r'<script>(.*?)</script>',s,re.S); assert scripts; pathlib.Path('/tmp/vault-inline.js').write_text(scripts[-1])" && node --check /tmp/vault-inline.js
+        run: python3 -c "import re,pathlib; s=pathlib.Path('index.html').read_text(); scripts=re.findall(r'<script>(.*?)</script>',s,re.S); assert scripts; pathlib.Path('/tmp/vault-inline.js').write_text(scripts[-1])" && node --check /tmp/vault-inline.js && node --check app.js
+      - name: Test data contracts and Alpha Core adapter
+        run: node --test tests/*.test.cjs
       - name: Validate SVG assets
         run: python3 -c "import xml.etree.ElementTree as ET; ET.parse('assets/vault-icon.svg'); ET.parse('assets/vault-icon-mono.svg'); print('SVG parsed')"
       - name: Check assets
-        run: test -s index.html && test -s icon-preview.html && test -s styles.css && test -s app.js && test -s assets/vault-icon.svg && test -s assets/vault-icon-mono.svg
+        run: test -s index.html && test -s icon-preview.html && test -s styles.css && test -s app.js && test -s tests/data-layer.test.cjs && test -s assets/vault-icon.svg && test -s assets/vault-icon-mono.svg
