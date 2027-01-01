@@ -60,5 +60,5 @@ test("interface permite navegar pela sidebar e exige os dois aceites no cadastro
 test("registra cliques em todos os itens da sidebar sem usar forEach em querySelector único",()=>{
   const html=fs.readFileSync("index.html","utf8");
   assert.match(html, /\$\$\("\.nav-item"\)\.forEach\(button=>button\.addEventListener\("click"/);
-  assert.doesNotMatch(html, /\$\("\.nav-item"\)\.forEach/);
+  assert.doesNotMatch(html, /(^|[^$])\$\("\.nav-item"\)\.forEach/);
 });
