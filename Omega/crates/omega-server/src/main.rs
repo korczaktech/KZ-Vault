@@ -151,8 +151,9 @@ impl AppConfig {
         #[cfg(feature = "e2e-test-keys")]
         let chave_publica_esperada = BASE64
             .decode(
-                std::env::var("OMEGA_E2E_PUBLIC_KEY_BASE64")
-                    .map_err(|_| "OMEGA_E2E_PUBLIC_KEY_BASE64 obrigatoria na compilacao E2E".to_owned())?,
+                std::env::var("OMEGA_E2E_PUBLIC_KEY_BASE64").map_err(|_| {
+                    "OMEGA_E2E_PUBLIC_KEY_BASE64 obrigatoria na compilacao E2E".to_owned()
+                })?,
             )
             .map_err(|_| "Chave publica E2E do Omega invalida".to_owned())?;
 
