@@ -76,28 +76,39 @@ struct AppConfig {
 }
 
 fn carregar_chaves_publicas() -> Result<HashMap<String, HashMap<String, String>>, String> {
-    let registros = [(
-        "vault",
-        "8ddff5b3-8196-49e1-919f-9d3eee593cd1",
-        "MAfZBgXRMqC9qWr24hNDUdq6ktkuJ1rfMoDUZEaj5ek=",
-    )];
-    let mut aplicativos = HashMap::new();
-    for (aplicativo, identificador, codificada) in registros {
-        let bytes = BASE64.decode(codificada).map_err(|_| {
-            format!("Chave publica compilada invalida: {aplicativo}/{identificador}")
-        })?;
-        let bytes: [u8; 32] = bytes.try_into().map_err(|_| {
-            format!("Tamanho de chave publica compilada invalido: {aplicativo}/{identificador}")
-        })?;
-        VerifyingKey::from_bytes(&bytes).map_err(|_| {
-            format!("Chave Ed25519 compilada invalida: {aplicativo}/{identificador}")
-        })?;
-        aplicativos
-            .entry(aplicativo.to_owned())
-            .or_insert_with(HashMap::new)
-            .insert(identificador.to_owned(), codificada.to_owned());
+    #[cfg(feature = "e2e-test-keys")]
+    {
+        let configuracao = std::env::var("OMEGA_E2E_PUBLIC_KEYS_JSON")
+            .map_err(|_| "OMEGA_E2E_PUBLIC_KEYS_JSON obrigatoria na compilacao E2E".to_owned())?;
+        serde_json::from_str(&configuracao)
+            .map_err(|_| "OMEGA_E2E_PUBLIC_KEYS_JSON invalida".to_owned())
     }
-    Ok(aplicativos)
+
+    #[cfg(not(feature = "e2e-test-keys"))]
+    {
+        let registros = [(
+            "vault",
+            "8ddff5b3-8196-49e1-919f-9d3eee593cd1",
+            "MAfZBgXRMqC9qWr24hNDUdq6ktkuJ1rfMoDUZEaj5ek=",
+        )];
+        let mut aplicativos = HashMap::new();
+        for (aplicativo, identificador, codificada) in registros {
+            let bytes = BASE64.decode(codificada).map_err(|_| {
+                format!("Chave publica compilada invalida: {aplicativo}/{identificador}")
+            })?;
+            let bytes: [u8; 32] = bytes.try_into().map_err(|_| {
+                format!("Tamanho de chave publica compilada invalido: {aplicativo}/{identificador}")
+            })?;
+            VerifyingKey::from_bytes(&bytes).map_err(|_| {
+                format!("Chave Ed25519 compilada invalida: {aplicativo}/{identificador}")
+            })?;
+            aplicativos
+                .entry(aplicativo.to_owned())
+                .or_insert_with(HashMap::new)
+                .insert(identificador.to_owned(), codificada.to_owned());
+        }
+        Ok(aplicativos)
+    }
 }
 
 impl AppConfig {
