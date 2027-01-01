@@ -27,3 +27,10 @@ test("usa somente a rota explicitamente configurada e não envia credenciais do 
   assert.equal(observed.options.method,"POST");
   assert.equal(result.items.length,0);
 });
+
+test("resolve identificadores somente em rotas declaradas com placeholder",async()=>{
+  let requestedUrl="";
+  const data=load({baseUrl:"https://alpha.example",routes:{documents:{get:{method:"GET",path:"/vault/documents/{id}"}}}},async(url)=>{requestedUrl=url;return {ok:true,status:200,json:async()=>({id:"doc/42"})};});
+  await data.repositories.documents.get("doc/42");
+  assert.equal(requestedUrl,"https://alpha.example/vault/documents/doc%2F42");
+});
