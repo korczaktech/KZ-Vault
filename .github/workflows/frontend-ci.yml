@@ -18,12 +18,17 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: Frontend
+        working-directory: /tmp/vault-ci/Frontend
     steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: Frontend
-          sparse-checkout-cone-mode: true
+      - name: Download frontend source without cloning Omega
+        working-directory: ${{ github.workspace }}
+        env:
+          SOURCE_REF: ${{ github.sha }}
+        run: |
+          curl --fail --location --retry 3 "https://codeload.github.com/korczaktech/KZ-Vault/tar.gz/${SOURCE_REF}" --output /tmp/vault-source.tar.gz
+          mkdir -p /tmp/vault-ci
+          tar -xzf /tmp/vault-source.tar.gz --strip-components=1 -C /tmp/vault-ci
+          test -s /tmp/vault-ci/Frontend/index.html
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -35,5 +40,3 @@ jobs:
         run: node --test tests/*.test.cjs
       - name: Validate SVG assets
         run: python3 -c "import xml.etree.ElementTree as ET; ET.parse('assets/vault-icon.svg'); ET.parse('assets/vault-icon-mono.svg'); print('SVG parsed')"
-
-# Workflow ativado e validado para alterações do Frontend.
