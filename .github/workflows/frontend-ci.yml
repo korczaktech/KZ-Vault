@@ -1,0 +1,34 @@
+name: Vault Frontend CI
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Frontend/**"
+      - ".github/workflows/frontend-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "Frontend/**"
+      - ".github/workflows/frontend-ci.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate HTML
+        run: python3 -c "from html.parser import HTMLParser; from pathlib import Path; p=HTMLParser(); p.feed(Path('index.html').read_text()); p.close(); print('HTML parsed')"
+      - name: Validate JavaScript
+        run: python3 -c "import re,pathlib; s=pathlib.Path('index.html').read_text(); scripts=re.findall(r'<script>(.*?)</script>',s,re.S); assert scripts; pathlib.Path('/tmp/vault-inline.js').write_text(scripts[-1])" && node --check /tmp/vault-inline.js && node --check app.js
+      - name: Test data contracts and Alpha Core adapter
+        run: node --test tests/*.test.cjs
+      - name: Validate SVG assets
+        run: python3 -c "import xml.etree.ElementTree as ET; ET.parse('assets/vault-icon.svg'); ET.parse('assets/vault-icon-mono.svg'); print('SVG parsed')"
